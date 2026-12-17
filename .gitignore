@@ -7,3 +7,6 @@ __pycache__/
 AGENTS.md
 CLAUDE.md
 docs/
+
+# 시트 ID와 구글 로그인 클라이언트 정보 (config.example.json을 복사해 만든다)
+config.json

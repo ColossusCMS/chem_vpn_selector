@@ -1,0 +1,6 @@
+{
+  "spreadsheet_id": "구글 시트 주소의 /d/ 와 /edit 사이 문자열",
+  "client_id": "구글 클라우드에서 발급한 OAuth 클라이언트 ID",
+  "client_secret": "구글 클라우드에서 발급한 OAuth 클라이언트 보안 비밀",
+  "tabs": { "board": "시트1", "roster": "명단", "alerts": "알림" }
+}

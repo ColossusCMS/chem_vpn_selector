@@ -31,6 +31,54 @@ class MainWindowTest(unittest.TestCase):
         self.assertIn(platform.python_version(), text)
         self.assertIn(qVersion(), text)
 
+    def test_close_hides_to_tray(self):
+        window = MainWindow(close_to_tray=True)
+        hidden = []
+        window.hidden_to_tray.connect(lambda: hidden.append(1))
+        window.show()
+        window.close()
+        self.assertFalse(window.isVisible())
+        self.assertEqual(len(hidden), 1)
+
+    def test_close_without_tray_does_not_signal(self):
+        window = MainWindow()
+        hidden = []
+        window.hidden_to_tray.connect(lambda: hidden.append(1))
+        window.show()
+        window.close()
+        self.assertEqual(hidden, [])
+
+    def test_history_newest_first(self):
+        window = MainWindow()
+        window.add_history("14:12", "첫 번째")
+        window.add_history("14:30", "두 번째")
+        self.assertEqual(window.history_list.item(0).text(), "14:30  두 번째")
+        self.assertEqual(window.history_list.item(1).text(), "14:12  첫 번째")
+
+    def test_history_keeps_latest_100(self):
+        window = MainWindow()
+        for i in range(101):
+            window.add_history("00:00", f"알림 {i}")
+        self.assertEqual(window.history_list.count(), 100)
+        self.assertEqual(window.history_list.item(0).text(), "00:00  알림 100")
+        self.assertEqual(window.history_list.item(99).text(), "00:00  알림 1")
+
+    def test_demo_buttons_emit(self):
+        window = MainWindow()
+        got = []
+        window.info_demo_requested.connect(lambda: got.append("info"))
+        window.ask_demo_requested.connect(lambda: got.append("ask"))
+        window.info_button.click()
+        window.ask_button.click()
+        self.assertEqual(got, ["info", "ask"])
+
+    def test_show_and_raise_restores_minimized(self):
+        window = MainWindow()
+        window.showMinimized()
+        window.show_and_raise()
+        self.assertTrue(window.isVisible())
+        self.assertFalse(window.isMinimized())
+
 
 if __name__ == "__main__":
     unittest.main()
