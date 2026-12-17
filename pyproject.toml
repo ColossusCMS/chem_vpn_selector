@@ -1,0 +1,17 @@
+[project]
+name = "gsheet-desktop"
+version = "0.1.0"
+description = "서버 원격 접속 현황판 데스크톱 프로그램"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "PySide6-Essentials>=6.12,<7",
+]
+
+[dependency-groups]
+dev = [
+    "pyinstaller>=6",
+]
+
+[tool.uv]
+# 프로젝트 폴더에서 바로 실행하므로 패키지 설치 단계가 필요 없다.
+package = false
