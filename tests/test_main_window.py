@@ -80,5 +80,43 @@ class MainWindowTest(unittest.TestCase):
         self.assertFalse(window.isMinimized())
 
 
+    def test_starts_on_login_view(self):
+        window = MainWindow()
+        self.assertIs(window.centralWidget().currentWidget(), window.login_view)
+
+    def test_signed_in_shows_content_with_email(self):
+        window = MainWindow()
+        window.show_account_state("signed_in", "hong@example.kr")
+        self.assertIsNot(window.centralWidget().currentWidget(), window.login_view)
+        self.assertEqual(window.account_label.text(), "로그인됨: hong@example.kr")
+
+    def test_back_to_login_view_on_sign_out(self):
+        window = MainWindow()
+        window.show_account_state("signed_in", "hong@example.kr")
+        window.show_account_state("signed_out", None)
+        self.assertIs(window.centralWidget().currentWidget(), window.login_view)
+
+    def test_login_signals_are_relayed(self):
+        window = MainWindow(); got = []
+        window.login_requested.connect(lambda: got.append("login"))
+        window.login_cancel_requested.connect(lambda: got.append("cancel"))
+        window.login_retry_requested.connect(lambda: got.append("retry"))
+        window.logout_requested.connect(lambda: got.append("logout"))
+        window.login_view.login_button.click(); window.login_view.cancel_button.click()
+        window.login_view.retry_button.click(); window.logout_button.click()
+        self.assertEqual(got, ["login", "cancel", "retry", "logout"])
+
+    def test_login_message_goes_to_login_view(self):
+        window = MainWindow()
+        window.show_login_message("config.json에 client_id 값이 없습니다")
+        self.assertEqual(window.login_view.message_label.text(), "config.json에 client_id 값이 없습니다")
+
+    def test_login_url_goes_to_login_view(self):
+        window = MainWindow()
+        window.login_view.set_state("signing_in")
+        window.show_login_url("https://accounts.google.com/o/oauth2/v2/auth?x=1")
+        self.assertFalse(window.login_view.copy_button.isHidden())
+
+
 if __name__ == "__main__":
     unittest.main()

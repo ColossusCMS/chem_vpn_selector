@@ -1,11 +1,17 @@
 import sys
+import time
 import uuid
+import webbrowser
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
+from gsheet_desktop.account import Account
+from gsheet_desktop.auth import post_form, refresh_tokens, run_login_flow
+from gsheet_desktop.config import ConfigError, config_path, load_config
 from gsheet_desktop.notify import Notifier
 from gsheet_desktop.single_instance import SingleInstance
+from gsheet_desktop.token_store import KeyringTokenStore
 from gsheet_desktop.ui.main_window import MainWindow
 from gsheet_desktop.ui.popup import PopupRequest, PopupWindow
 from gsheet_desktop.ui.tray import TrayIcon
@@ -18,6 +24,61 @@ class _NoTray:
 
     def set_pending(self, pending: bool) -> None:
         pass
+
+
+class _LoginBrowser(QObject):
+    url_ready = Signal(str)
+
+    def open(self, url: str) -> bool:
+        # 로그인 작업 스레드에서는 위젯을 직접 만지지 않고 화면 스레드로 주소를 보낸다.
+        self.url_ready.emit(url)
+        try:
+            webbrowser.open(url)
+        except Exception:
+            # 기본 브라우저가 열리지 않아도 복사한 주소로 다른 브라우저에서 진행할 수 있다.
+            pass
+        return True
+
+
+def _connect_account(app: QApplication, window: MainWindow) -> Account | None:
+    try:
+        config = load_config(config_path())
+    except ConfigError as error:
+        # 설정이 없을 때는 브라우저와 저장소 모두 건드리지 않고 원인만 알려 준다.
+        message = str(error)
+        window.show_login_message(message)
+        window.login_requested.connect(lambda: window.show_login_message(message))
+        return None
+
+    browser = _LoginBrowser(window)
+    browser.url_ready.connect(window.show_login_url)
+    account = Account(
+        KeyringTokenStore(),
+        login_flow=lambda cancel: run_login_flow(config, cancel, open_browser=browser.open),
+        refresher=lambda rt: refresh_tokens(
+            post_form, config.client_id, config.client_secret, rt, time.time()
+        ),
+    )
+    previous = account.state()
+
+    def show_state(state: str) -> None:
+        nonlocal previous
+        window.show_account_state(state, account.email())
+        # 직접 연 브라우저에서 돌아왔을 때만 창을 앞으로 가져온다.
+        # 자동 복원이 끝날 때 다른 프로그램의 입력을 방해하지 않기 위해서다.
+        if previous == "signing_in" and state == "signed_in":
+            window.show_and_raise()
+        previous = state
+
+    account.state_changed.connect(show_state)
+    account.failed.connect(window.show_login_message)
+    window.login_requested.connect(account.sign_in)
+    window.login_cancel_requested.connect(account.cancel)
+    window.login_retry_requested.connect(account.restore)
+    window.logout_requested.connect(account.sign_out)
+    # 로그인 중에 트레이에서 종료해도 대기 중인 임시 수신 주소를 닫는다.
+    app.aboutToQuit.connect(account.shutdown)
+    return account
 
 
 def main() -> int:
@@ -80,6 +141,9 @@ def main() -> int:
     notifier.expired.connect(lambda request_id: notifier.info("시험 질문이 응답 없이 끝났습니다"))
 
     window.show()
+    account = _connect_account(app, window)
+    if account is not None:
+        account.restore()
 
     # 이벤트 루프는 tkinter의 mainloop()처럼 클릭이나 창 닫기 등의 이벤트를 기다리고
     # 처리한다. 트레이를 쓸 때는 창이 숨어도 종료 메뉴를 누를 때까지 계속 돈다.

@@ -5,6 +5,7 @@ description = "서버 원격 접속 현황판 데스크톱 프로그램"
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "PySide6-Essentials>=6.12,<7",
+    "keyring>=25",
 ]
 
 [dependency-groups]

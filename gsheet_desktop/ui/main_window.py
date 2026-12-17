@@ -1,11 +1,13 @@
 import platform
 
-from PySide6.QtCore import Qt, Signal, qVersion
+from PySide6.QtCore import Qt, Signal, Slot, qVersion
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QGroupBox, QHBoxLayout, QLabel, QListWidget, QMainWindow, QPushButton,
-    QVBoxLayout, QWidget,
+    QStackedWidget, QVBoxLayout, QWidget,
 )
+
+from gsheet_desktop.ui.login_view import LoginView
 
 
 class MainWindow(QMainWindow):
@@ -13,6 +15,10 @@ class MainWindow(QMainWindow):
     hidden_to_tray = Signal()
     info_demo_requested = Signal()
     ask_demo_requested = Signal()
+    login_requested = Signal()
+    login_cancel_requested = Signal()
+    login_retry_requested = Signal()
+    logout_requested = Signal()
 
     def __init__(self, close_to_tray: bool = False):
         super().__init__()
@@ -21,15 +27,32 @@ class MainWindow(QMainWindow):
         # 처음 크기만 정해 두면 사용자가 나중에 자유롭게 창 크기를 바꿀 수 있다.
         self.resize(900, 600)
 
-        # QMainWindow는 메뉴와 도구 모음 등의 자리를 따로 관리한다.
-        # 본문은 가운데 영역에 QWidget 하나를 두고 그 안에 세로로 배치한다.
-        content = QWidget()
-        self.setCentralWidget(content)
-        layout = QVBoxLayout(content)
+        # QStackedWidget은 여러 화면을 겹쳐 두고 한 번에 하나만 보여 준다.
+        # 로그인 화면을 먼저 넣어 계정 확인 전에는 본문이 잠깐이라도 보이지 않게 한다.
+        self._pages = QStackedWidget()
+        self.setCentralWidget(self._pages)
+        self.login_view = LoginView()
+        self._pages.addWidget(self.login_view)
+        self.login_view.login_requested.connect(self.login_requested)
+        self.login_view.cancel_requested.connect(self.login_cancel_requested)
+        self.login_view.retry_requested.connect(self.login_retry_requested)
+
+        self._content = QWidget()
+        self._pages.addWidget(self._content)
+        layout = QVBoxLayout(self._content)
         layout.setContentsMargins(40, 40, 40, 40)
 
+        account = QHBoxLayout()
+        self.account_label = QLabel()
+        self.account_label.setTextFormat(Qt.PlainText)
+        self.logout_button = QPushButton("로그아웃")
+        self.logout_button.clicked.connect(self.logout_requested)
+        account.addWidget(self.account_label, 1)
+        account.addWidget(self.logout_button)
+        layout.addLayout(account)
+
         # 운영체제의 기본 글꼴을 유지하면서 제목만 강조한다.
-        title = QLabel("2단계: 트레이 상주와 알림")
+        title = QLabel("3단계: 구글 로그인")
         font = title.font()
         font.setBold(True)
         font.setPointSizeF(font.pointSizeF() * 1.5)
@@ -61,6 +84,23 @@ class MainWindow(QMainWindow):
         self.history_list = QListWidget()
         entries.addWidget(self.history_list)
         layout.addWidget(history, 1)
+
+    def show_account_state(self, state: str, email: str | None) -> None:
+        # 본문으로 전환할 때도 로그인 화면이 이전 시도의 주소를 버리도록 알린다.
+        self.login_view.set_state(state)
+        if state == "signed_in":
+            self.account_label.setText(f"로그인됨: {email}")
+            self._pages.setCurrentWidget(self._content)
+        else:
+            self.account_label.clear()
+            self._pages.setCurrentWidget(self.login_view)
+
+    @Slot(str)
+    def show_login_url(self, url: str) -> None:
+        self.login_view.set_login_url(url)
+
+    def show_login_message(self, text: str) -> None:
+        self.login_view.set_message(text)
 
     def add_history(self, time_text: str, text: str) -> None:
         # 계속 켜 두어도 목록이 무한히 커지지 않도록 가장 오래된 줄을 뺀다.
