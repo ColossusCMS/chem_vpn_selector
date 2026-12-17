@@ -1,27 +1,124 @@
-import platform
+from collections import defaultdict, deque
+from collections.abc import Callable
+from datetime import datetime
 
-from PySide6.QtCore import Qt, Signal, Slot, qVersion
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtCore import Qt, QTimer, Signal, Slot
+from PySide6.QtGui import QCloseEvent, QColor
 from PySide6.QtWidgets import (
-    QGroupBox, QHBoxLayout, QLabel, QListWidget, QMainWindow, QPushButton,
-    QStackedWidget, QVBoxLayout, QWidget,
+    QAbstractItemView, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMainWindow,
+    QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from gsheet_desktop.board import (
+    STATUS_FREE, STATUS_IN_USE, Server, Snapshot, elapsed_text, is_mine,
+    my_servers, started_clock,
+)
 from gsheet_desktop.ui.login_view import LoginView
 
 
+def _heading(text: str) -> QLabel:
+    label = QLabel(text)
+    label.setTextFormat(Qt.PlainText)
+    font = label.font()
+    font.setBold(True)
+    font.setPointSizeF(font.pointSizeF() * 1.18)
+    label.setFont(font)
+    return label
+
+
+class _ServerCard(QFrame):
+    reason_requested = Signal(str, str)
+    finish_requested = Signal(str)
+
+    def __init__(self, server: Server):
+        super().__init__()
+        self.server = server
+        self._busy = False
+        self.setObjectName("serverCard")
+        self.setStyleSheet(
+            "QFrame#serverCard { background: palette(base); border: 1px solid palette(mid);"
+            " border-left: 4px solid palette(highlight); border-radius: 6px; }"
+        )
+        self.setMinimumWidth(300)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 9, 16, 9)
+        layout.setSpacing(4)
+        title = QHBoxLayout()
+        title.addWidget(_heading(server.name), 1)
+        self.finish_button = QPushButton("사용 완료")
+        self.finish_button.clicked.connect(self._finish)
+        title.addWidget(self.finish_button)
+        layout.addLayout(title)
+        self.time_label = QLabel()
+        self.time_label.setTextFormat(Qt.PlainText)
+        layout.addWidget(self.time_label)
+
+        reason = QHBoxLayout()
+        reason.addWidget(QLabel("이유:"))
+        self.reason_edit = QLineEdit()
+        self.reason_edit.setMaxLength(200)
+        self.reason_edit.setText(server.reason)
+        self.save_button = QPushButton("저장")
+        reason.addWidget(self.reason_edit, 1)
+        reason.addWidget(self.save_button)
+        layout.addLayout(reason)
+        self.reason_edit.textChanged.connect(self._update_save)
+        self.reason_edit.returnPressed.connect(self._save)
+        self.save_button.clicked.connect(self._save)
+        self._update_save()
+
+    def _finish(self) -> None:
+        self.finish_requested.emit(self.server.name)
+
+    def _save(self) -> None:
+        # Enter 키로도 버튼을 누를 때와 같은 조건에서만 저장한다.
+        if self.save_button.isEnabled():
+            self.reason_requested.emit(self.server.name, self.reason_edit.text().strip())
+
+    def _update_save(self) -> None:
+        changed = self.reason_edit.text().strip() != self.server.reason
+        self.save_button.setEnabled(changed and not self._busy)
+
+    def set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self.finish_button.setEnabled(not busy)
+        self._update_save()
+
+    def show_server(self, server: Server) -> None:
+        # 직전 시트 값과 다른 글자는 입력 중인 초안이다. setText를 호출하면
+        # 커서와 선택 영역도 초기화되므로 실제로 갱신할 때만 호출한다.
+        previous = self.server.reason
+        self.server = server
+        if self.reason_edit.text() == previous and previous != server.reason:
+            self.reason_edit.setText(server.reason)
+        self._update_save()
+
+    def refresh_elapsed(self, now: datetime) -> None:
+        elapsed = elapsed_text(self.server.started, now)
+        if elapsed is None:
+            self.time_label.setText(f"시작: {self.server.started}")
+        else:
+            self.time_label.setText(f"{started_clock(self.server.started)}부터 {elapsed}")
+
+
 class MainWindow(QMainWindow):
-    # 창은 사용자가 한 동작만 알린다. 알림을 보낼 방법은 app.py에서 연결한다.
     hidden_to_tray = Signal()
-    info_demo_requested = Signal()
-    ask_demo_requested = Signal()
+    refresh_requested = Signal()
+    start_requested = Signal(str)
+    finish_requested = Signal(str)
+    reason_requested = Signal(str, str)
     login_requested = Signal()
     login_cancel_requested = Signal()
     login_retry_requested = Signal()
     logout_requested = Signal()
 
-    def __init__(self, close_to_tray: bool = False):
+    def __init__(self, close_to_tray: bool = False, clock: Callable[[], datetime] = datetime.now):
         super().__init__()
+        self._clock = clock
+        self._busy = False
+        self._email = ""
         self._close_to_tray = close_to_tray
         self.setWindowTitle("서버 현황")
         # 처음 크기만 정해 두면 사용자가 나중에 자유롭게 창 크기를 바꿀 수 있다.
@@ -39,54 +136,227 @@ class MainWindow(QMainWindow):
 
         self._content = QWidget()
         self._pages.addWidget(self._content)
-        layout = QVBoxLayout(self._content)
-        layout.setContentsMargins(40, 40, 40, 40)
+        self._build_board()
 
+    def _build_board(self) -> None:
+        layout = QVBoxLayout(self._content)
+        layout.setContentsMargins(24, 18, 24, 18)
+        layout.setSpacing(10)
+
+        # 운영체제의 밝은 테마와 어두운 테마에서 모두 읽을 수 있게 강조색만 정한다.
+        dark = self.palette().window().color().lightness() < 128
+        self._free_color = QColor("#62D6B2" if dark else "#00694F")
+        self._busy_color = QColor("#91BDFF" if dark else "#1759A6")
         account = QHBoxLayout()
         self.account_label = QLabel()
         self.account_label.setTextFormat(Qt.PlainText)
+        self.account_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.last_fetch_label = QLabel()
+        self.refresh_button = QPushButton("새로 고침")
+        self.refresh_button.clicked.connect(self.refresh_requested)
         self.logout_button = QPushButton("로그아웃")
         self.logout_button.clicked.connect(self.logout_requested)
         account.addWidget(self.account_label, 1)
-        account.addWidget(self.logout_button)
+        account.addWidget(self.last_fetch_label)
+        account.addSpacing(8)
+        for button in (self.refresh_button, self.logout_button):
+            button.setMinimumSize(90, 30)
+            account.addWidget(button)
         layout.addLayout(account)
 
-        # 운영체제의 기본 글꼴을 유지하면서 제목만 강조한다.
-        title = QLabel("3단계: 구글 로그인")
-        font = title.font()
-        font.setBold(True)
-        font.setPointSizeF(font.pointSizeF() * 1.5)
-        title.setFont(font)
-        layout.addWidget(title)
-
-        # 소스와 exe가 같은 환경에서 실행되는지 비교할 수 있게 실제 버전을 읽는다.
-        self.status_label = QLabel(
-            f"Python {platform.python_version()} · Qt {qVersion()} 에서 실행 중입니다."
+        self.connection_label = QLabel()
+        self.connection_label.setTextFormat(Qt.PlainText)
+        self.connection_label.setWordWrap(True)
+        self.connection_label.setStyleSheet(
+            "background: #493415; color: #FFE0A3; padding: 8px; border-radius: 5px;"
+            if dark else "background: #FFF1D6; color: #743A00; padding: 8px; border-radius: 5px;"
         )
-        layout.addWidget(self.status_label)
+        layout.addWidget(self.connection_label)
 
-        # 실제 시트가 없어도 두 종류의 알림을 시험할 수 있게 한다.
-        # 4단계에서 현황 화면이 들어오면 이 시험 영역은 지운다.
-        layout.addSpacing(16)
-        demo = QGroupBox("2단계 시험")
-        buttons = QHBoxLayout(demo)
-        self.info_button = QPushButton("정보 알림 보내기")
-        self.ask_button = QPushButton("응답 팝업 띄우기")
-        self.info_button.clicked.connect(self.info_demo_requested)
-        self.ask_button.clicked.connect(self.ask_demo_requested)
-        buttons.addWidget(self.info_button)
-        buttons.addWidget(self.ask_button)
-        layout.addWidget(demo)
+        layout.addWidget(_heading("내가 사용 중인 서버"))
+        self.my_empty_label = QLabel("사용 중인 서버가 없습니다")
+        layout.addWidget(self.my_empty_label)
+        # 카드가 많아져도 표를 아래로 밀지 않도록 가로 스크롤 영역에 모은다.
+        self._card_area = QScrollArea()
+        self._card_area.setFrameShape(QFrame.NoFrame)
+        self._card_area.setWidgetResizable(True)
+        self._card_area.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        strip = QWidget()
+        self._cards_layout = QHBoxLayout(strip)
+        self._cards_layout.setContentsMargins(0, 0, 0, 0)
+        self._cards_layout.setSpacing(12)
+        self._cards_layout.setAlignment(Qt.AlignLeft)
+        self._card_area.setWidget(strip)
+        self._cards: list[_ServerCard] = []
+        layout.addWidget(self._card_area)
 
-        layout.addSpacing(12)
-        history = QGroupBox("알림")
-        entries = QVBoxLayout(history)
+        layout.addWidget(_heading("서버 현황"))
+        # QTableWidget은 행과 열마다 QTableWidgetItem을 넣는 표다.
+        # 시트와 내용이 달라지지 않도록 셀 편집을 막고 한 줄씩만 선택하게 한다.
+        table = self.server_table = QTableWidget(0, 6)
+        table.setHorizontalHeaderLabels(["서버", "상태", "사용자", "시작 시각", "이유", "동작"])
+        table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SingleSelection)
+        table.setAlternatingRowColors(True)
+        table.setShowGrid(False)
+        table.setWordWrap(False)
+        table.verticalHeader().hide()
+        table.verticalHeader().setDefaultSectionSize(32)
+        header = table.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        header.setSectionResizeMode(4, QHeaderView.Stretch)
+        table.setColumnWidth(5, 100)
+        for column, width in enumerate((132, 96, 104, 180)):
+            table.setColumnWidth(column, width)
+        layout.addWidget(table, 4)
+
+        layout.addWidget(_heading("알림"))
         self.history_list = QListWidget()
-        entries.addWidget(self.history_list)
-        layout.addWidget(history, 1)
+        self.history_list.setMinimumHeight(58)
+        layout.addWidget(self.history_list, 1)
+
+        # 조회가 실패한 동안에도 마지막으로 확인한 카드의 경과 시간은 계속 흐른다.
+        self._elapsed_timer = QTimer(self)
+        self._elapsed_timer.setInterval(30_000)
+        self._elapsed_timer.timeout.connect(self.refresh_elapsed)
+        self.clear_board()
+
+    def show_snapshot(self, snapshot: Snapshot) -> None:
+        self.account_label.setText(f"로그인됨: {snapshot.my_name} ({self._email})")
+        self.account_label.setToolTip(self.account_label.text())
+        self.last_fetch_label.setText(f"마지막 조회 {snapshot.fetched_at:%H:%M:%S}")
+        self.connection_label.hide()
+        self._show_cards(my_servers(snapshot))
+        self._show_rows(snapshot)
+
+    def _show_rows(self, snapshot: Snapshot) -> None:
+        table = self.server_table
+        # 줄이 추가되거나 순서가 달라져도 같은 서버를 계속 선택한다.
+        selected = table.selectionModel().selectedRows()
+        name = selected[0].data() if selected else None
+        top = table.verticalScrollBar().value()
+        left = table.horizontalScrollBar().value()
+        table.setRowCount(len(snapshot.servers))
+        table.clearSelection()
+        for row, server in enumerate(snapshot.servers):
+            user = "나" if is_mine(server, snapshot.my_name) else server.user
+            values = (server.name, server.status, user, server.started, server.reason)
+            for column, text in enumerate(values):
+                item = table.item(row, column)
+                if item is not None and item.text() == text:
+                    continue
+                item = QTableWidgetItem(text)
+                item.setToolTip(text)
+                if column == 1 and text == STATUS_FREE:
+                    item.setForeground(self._free_color)
+                elif column == 1 and text == STATUS_IN_USE:
+                    item.setForeground(self._busy_color)
+                table.setItem(row, column, item)
+            self._show_action(row, server, snapshot.my_name)
+            if server.name == name:
+                table.selectRow(row)
+                name = None
+        # selectRow는 선택한 줄로 스크롤할 수 있어 마지막에 위치를 복원한다.
+        table.verticalScrollBar().setValue(top)
+        table.horizontalScrollBar().setValue(left)
+
+    def action_button(self, row: int) -> QPushButton | None:
+        return self.server_table.cellWidget(row, 5)
+
+    def _show_action(self, row: int, server: Server, my_name: str) -> None:
+        # setCellWidget은 표 한 칸에 실제 버튼을 넣는다. 줄이 이동해도 올바른
+        # 서버를 요청하도록 버튼에 줄 번호 대신 서버 이름을 연결한다.
+        old = self.action_button(row)
+        if server.status == STATUS_FREE:
+            label, signal = "사용 시작", self.start_requested
+        elif is_mine(server, my_name):
+            label, signal = "사용 완료", self.finish_requested
+        else:
+            if old is not None:
+                self.server_table.removeCellWidget(row, 5)
+            return
+        if old is not None and old.text() == label and old.property("serverName") == server.name:
+            return
+        button = QPushButton(label)
+        # 선택한 줄의 강조색이 비쳐 버튼 글자가 흐려지지 않도록 배경을 채운다.
+        button.setAutoFillBackground(True)
+        button.setProperty("serverName", server.name)
+        button.setEnabled(not self._busy)
+        button.clicked.connect(lambda checked=False, name=server.name: signal.emit(name))
+        self.server_table.setCellWidget(row, 5, button)
+
+    def set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        for row in range(self.server_table.rowCount()):
+            button = self.action_button(row)
+            if button is not None:
+                button.setEnabled(not busy)
+        for card in self._cards:
+            card.set_busy(busy)
+
+    def _show_cards(self, servers: tuple[Server, ...]) -> None:
+        # 같은 이름의 카드를 시트 순서대로 하나씩 재사용해 중복된 줄도 모두 보여 준다.
+        available = defaultdict(deque)
+        for card in self._cards:
+            available[card.server.name].append(card)
+        self._cards = []
+        for index, server in enumerate(servers):
+            if available[server.name]:
+                card = available[server.name].popleft()
+                card.show_server(server)
+            else:
+                card = _ServerCard(server)
+                card.finish_requested.connect(self.finish_requested)
+                card.reason_requested.connect(self.reason_requested)
+                card.set_busy(self._busy)
+            if self._cards_layout.indexOf(card) != index:
+                self._cards_layout.insertWidget(index, card)
+            self._cards.append(card)
+        for unused in available.values():
+            for card in unused:
+                self._cards_layout.removeWidget(card)
+                card.hide()
+                card.deleteLater()
+        self.my_empty_label.setVisible(not servers)
+        self._card_area.setVisible(bool(servers))
+        if servers:
+            self.refresh_elapsed()
+            height = self._cards[0].sizeHint().height()
+            self._card_area.setFixedHeight(height + self._card_area.horizontalScrollBar().sizeHint().height())
+            if not self._elapsed_timer.isActive():
+                self._elapsed_timer.start()
+        else:
+            self._elapsed_timer.stop()
+
+    def refresh_elapsed(self) -> None:
+        now = self._clock()
+        for card in self._cards:
+            card.refresh_elapsed(now)
+
+    def my_cards(self) -> list[_ServerCard]:
+        return list(self._cards)
+
+    def my_card_texts(self) -> list[list[str]]:
+        return [[card.server.name, card.time_label.text(), card.reason_edit.text()]
+                for card in self._cards]
+
+    def show_connection_error(self, message: str) -> None:
+        # 연결이 끊겨도 직전 표와 마지막 성공 시각은 판단에 필요하므로 남겨 둔다.
+        self.connection_label.setText(f"연결 끊김: {message}")
+        self.connection_label.show()
+
+    def clear_board(self) -> None:
+        self.server_table.setRowCount(0)
+        self._show_cards(())
+        self.connection_label.clear()
+        self.connection_label.hide()
+        self.last_fetch_label.setText("조회 중…")
+        self.account_label.setToolTip("")
 
     def show_account_state(self, state: str, email: str | None) -> None:
         # 본문으로 전환할 때도 로그인 화면이 이전 시도의 주소를 버리도록 알린다.
+        self._email = email or ""
         self.login_view.set_state(state)
         if state == "signed_in":
             self.account_label.setText(f"로그인됨: {email}")

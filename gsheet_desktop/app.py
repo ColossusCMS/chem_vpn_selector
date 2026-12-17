@@ -1,20 +1,25 @@
 import sys
 import time
-import uuid
 import webbrowser
+from datetime import datetime
 
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from gsheet_desktop.account import Account
-from gsheet_desktop.auth import post_form, refresh_tokens, run_login_flow
+from gsheet_desktop.actions import ActionRunner, finish_use, set_reason, start_use
+from gsheet_desktop.auth import AuthError, post_form, refresh_tokens, run_login_flow
+from gsheet_desktop.board import Snapshot, now_kst, parse_board
 from gsheet_desktop.config import ConfigError, config_path, load_config
 from gsheet_desktop.notify import Notifier
+from gsheet_desktop.poller import Poller, fetch_snapshot
+from gsheet_desktop.sheets import a1, batch_get, get_json, put_json, update_values
 from gsheet_desktop.single_instance import SingleInstance
 from gsheet_desktop.token_store import KeyringTokenStore
 from gsheet_desktop.ui.main_window import MainWindow
-from gsheet_desktop.ui.popup import PopupRequest, PopupWindow
+from gsheet_desktop.ui.popup import PopupWindow
 from gsheet_desktop.ui.tray import TrayIcon
+from gsheet_desktop.usage_watch import UsageWatch
 
 
 class _NoTray:
@@ -40,7 +45,7 @@ class _LoginBrowser(QObject):
         return True
 
 
-def _connect_account(app: QApplication, window: MainWindow) -> Account | None:
+def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier) -> Account | None:
     try:
         config = load_config(config_path())
     except ConfigError as error:
@@ -59,24 +64,122 @@ def _connect_account(app: QApplication, window: MainWindow) -> Account | None:
             post_form, config.client_id, config.client_secret, rt, time.time()
         ),
     )
+    # 매번 조회 직전에 접근 토큰을 얻어 오래 켜 두어도 만료 전에 갱신한다.
+    poller = Poller(lambda: fetch_snapshot(
+        config, account.access_token(), account.email() or "", get_json, datetime.now()
+    ))
     previous = account.state()
+    runner = ActionRunner()
+    watch = UsageWatch()
+    latest: Snapshot | None = None
+    session = object()
+
+    def action_io():
+        # 쓰기 전 조회를 기다리는 사이에 재로그인하면 새 계정의 토큰으로
+        # 이전 계정의 동작을 이어 가지 않도록 클릭 당시의 로그인을 기억한다.
+        login = session
+
+        def token():
+            value = account.access_token()
+            if login is not session:
+                raise AuthError("other")
+            return value
+
+        def read():
+            ranges = [a1(config.board_tab, "A2:E")]
+            return parse_board(batch_get(get_json, token(), config.spreadsheet_id, ranges)[0])
+
+        def write(cells, rows, option):
+            update_values(put_json, token(), config.spreadsheet_id,
+                          a1(config.board_tab, cells), rows, option)
+
+        return read, write
+
+    def start(name: str) -> None:
+        if latest is None:
+            return
+        read, write = action_io()
+        my_name = latest.my_name
+        runner.run(lambda: start_use(read, write, name, my_name, now_kst()),
+                   f"{name}: 사용을 시작했습니다")
+
+    def finish(name: str) -> None:
+        if latest is None or runner.is_busy():
+            return
+        read, write = action_io()
+        my_name = latest.my_name
+        # 쓰기 결과보다 주기 조회가 먼저 도착할 수도 있어 완료 의사를 먼저 기록한다.
+        watch.expect_release(name)
+        runner.run(lambda: finish_use(read, write, name, my_name),
+                   f"{name}: 사용을 완료했습니다", on_failure=lambda: watch.cancel_expected(name))
+
+    def save_reason(name: str, reason: str) -> None:
+        if latest is None:
+            return
+        read, write = action_io()
+        my_name = latest.my_name
+        runner.run(lambda: set_reason(read, write, name, my_name, reason),
+                   f"{name}: 이유를 저장했습니다")
+
+    def action_result(message: str) -> None:
+        notifier.info(message)
+        poller.refresh_now()
+
+    def cancel_actions() -> None:
+        nonlocal latest, session
+        session = object()
+        latest = None
+        runner.cancel()
+        watch.reset()
 
     def show_state(state: str) -> None:
         nonlocal previous
         window.show_account_state(state, account.email())
+        if state == "signed_in":
+            poller.start()
+        else:
+            # 이전 계정의 표와 카드를 다음 로그인까지 남겨 두지 않는다.
+            cancel_actions()
+            poller.stop()
+            window.clear_board()
         # 직접 연 브라우저에서 돌아왔을 때만 창을 앞으로 가져온다.
         # 자동 복원이 끝날 때 다른 프로그램의 입력을 방해하지 않기 위해서다.
         if previous == "signing_in" and state == "signed_in":
             window.show_and_raise()
         previous = state
 
+    # 로그인 상태가 바뀐 사이 도착한 결과는 로그인 화면에 표시하지 않는다.
+    def show_snapshot(snapshot: Snapshot) -> None:
+        nonlocal latest
+        if account.state() == "signed_in":
+            latest = snapshot
+            window.show_snapshot(snapshot)
+            for message in watch.check(snapshot, now_kst()):
+                notifier.info(message)
+
+    def show_error(message: str) -> None:
+        if account.state() == "signed_in":
+            window.show_connection_error(message)
+
+    window.start_requested.connect(start)
+    window.finish_requested.connect(finish)
+    window.reason_requested.connect(save_reason)
+    runner.busy_changed.connect(window.set_busy)
+    runner.done.connect(action_result)
+    runner.failed.connect(action_result)
+    poller.snapshot_ready.connect(show_snapshot)
+    poller.failed.connect(show_error)
+    window.refresh_requested.connect(poller.refresh_now)
     account.state_changed.connect(show_state)
     account.failed.connect(window.show_login_message)
     window.login_requested.connect(account.sign_in)
     window.login_cancel_requested.connect(account.cancel)
     window.login_retry_requested.connect(account.restore)
     window.logout_requested.connect(account.sign_out)
-    # 로그인 중에 트레이에서 종료해도 대기 중인 임시 수신 주소를 닫는다.
+    # 계정 작업을 정리하기 전에 새 토큰을 요청할 수 있는 쓰기와 조회부터 멈춘다.
+    app.aboutToQuit.connect(cancel_actions)
+    app.aboutToQuit.connect(runner.shutdown)
+    app.aboutToQuit.connect(poller.shutdown)
     app.aboutToQuit.connect(account.shutdown)
     return account
 
@@ -96,10 +199,10 @@ def main() -> int:
         app.setQuitOnLastWindowClosed(False)
         tray = TrayIcon()
         tray.show()
-        window = MainWindow(close_to_tray=True)
+        window = MainWindow(close_to_tray=True, clock=now_kst)
     else:
         tray = _NoTray()
-        window = MainWindow()
+        window = MainWindow(clock=now_kst)
     popup = PopupWindow()
     notifier = Notifier(tray, popup)
 
@@ -123,25 +226,8 @@ def main() -> int:
     # 정보 알림이 오면 메인 창의 목록에 한 줄을 더한다.
     notifier.history_added.connect(window.add_history)
 
-    def ask_demo() -> None:
-        # 같은 버튼을 여러 번 눌러도 각 질문을 따로 처리할 수 있게 새 ID를 만든다.
-        notifier.ask(PopupRequest(
-            uuid.uuid4().hex, "시험 질문", "응답 팝업이 잘 보이나요?", ("예", "아니오"), 30
-        ))
-
-    # 정보 알림 시험 버튼을 누르면 OS 알림과 목록에 같은 문구를 보낸다.
-    window.info_demo_requested.connect(lambda: notifier.info("시험 알림입니다"))
-    # 팝업 시험 버튼을 누르면 30초 동안 답할 수 있는 질문을 띄운다.
-    window.ask_demo_requested.connect(ask_demo)
-    # 사용자가 고른 답을 정보 알림으로 남긴다.
-    notifier.answered.connect(
-        lambda request_id, choice: notifier.info(f'시험 질문에 "{choice}"라고 답했습니다')
-    )
-    # 시간이 다 된 질문은 응답이 없었다고 알린다.
-    notifier.expired.connect(lambda request_id: notifier.info("시험 질문이 응답 없이 끝났습니다"))
-
     window.show()
-    account = _connect_account(app, window)
+    account = _connect_account(app, window, notifier)
     if account is not None:
         account.restore()
 
