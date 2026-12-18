@@ -15,7 +15,7 @@ check_config() {
         local found
         found=$(find "$1" -iname config.json -print -quit)
         if [[ -n "$found" ]]; then
-            echo "빌드 폴더에 config.json이 있습니다. 별도 폴더에 보관한 뒤 다시 실행해 주세요." >&2
+            echo "빌드 폴더의 config.json을 다른 곳으로 옮긴 뒤 다시 실행해 주세요. 빌드가 끝나면 gsheet-desktop.app 옆에 다시 두세요." >&2
             exit 1
         fi
     fi

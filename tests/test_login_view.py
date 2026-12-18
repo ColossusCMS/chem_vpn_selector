@@ -1,10 +1,14 @@
 import os
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 # 별도의 실제 창을 띄우지 않고 Qt의 신호 전달과 화면 상태를 검사한다.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import QApplication, QPushButton
 
 from gsheet_desktop.ui.login_view import LoginView
 
@@ -18,15 +22,40 @@ class LoginViewTest(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self): self.view = LoginView()
-    def test_config_needed_shows_button_and_hides_login(self):
-        view = LoginView(); got = []; view.config_requested.connect(lambda: got.append(1))
-        self.assertTrue(view.config_button.isHidden())
-        view.show_config_needed("설정 파일이 없습니다.")
-        self.assertEqual(view.config_button.text(), "설정 파일 가져오기")
-        self.assertFalse(view.config_button.isHidden()); self.assertTrue(view.login_button.isHidden())
-        view.config_button.click(); self.assertEqual(got, [1])
+
+    def test_missing_config_shows_folder_and_two_actions(self):
+        view = self.view
+        path = Path("/Tools/업무 도구/config.json")
+        view.show_config_needed(path)
+        self.assertEqual(view.guide_label.text(), "설정 파일(config.json)을 찾지 못했습니다.")
+        self.assertEqual(view.config_hint.text(), "아래 폴더에 config.json을 넣은 뒤 '다시 확인'을 눌러 주세요.")
+        self.assertEqual(view.config_path.toPlainText(), str(path.parent))
+        buttons = view.findChildren(QPushButton)
+        self.assertNotIn("설정 파일 가져오기", [b.text() for b in buttons])
+        self.assertCountEqual([b.text() for b in buttons if b.isVisibleTo(view)], ["폴더 열기", "다시 확인"])
+        self.assertEqual(view.recheck_button.property("variant"), "primary")
+        with patch.object(QDesktopServices, "openUrl") as open_url:
+            view.folder_button.click()
+            open_url.assert_called_once_with(QUrl.fromLocalFile(str(path.parent)))
         view.set_state("signed_out")
-        self.assertTrue(view.config_button.isHidden()); self.assertFalse(view.login_button.isHidden())
+        self.assertTrue(view.config_area.isHidden())
+        self.assertFalse(view.login_button.isHidden())
+
+    def test_long_path_wraps_and_selects_as_one_line(self):
+        view = self.view
+        path = Path("/Tools") / ("abcdefghij" * 18) / "config.json"
+        view.resize(800, 432)
+        view.show_config_needed(path)
+        self.addCleanup(view.close)
+        view.show()
+        self.app.processEvents()
+        field = view.config_path
+        self.assertTrue(field.isReadOnly())
+        self.assertGreater(field.document().firstBlock().layout().lineCount(), 1)
+        self.assertEqual(field.horizontalScrollBar().maximum(), 0)
+        self.assertEqual(field.verticalScrollBar().maximum(), 0)
+        field.selectAll()
+        self.assertEqual(field.textCursor().selectedText(), str(path.parent))
 
     def test_states(self):
         expected = {

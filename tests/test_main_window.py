@@ -1,7 +1,10 @@
 import dataclasses
 import os
+import tempfile
 import unittest
 from datetime import datetime
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 # 테스트 중에는 실제 화면에 창이 뜨지 않도록 Qt를 불러오기 전에 설정한다.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -9,6 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import QAbstractItemView, QApplication
 
+from gsheet_desktop import app as desktop
 from gsheet_desktop.alerts import Alert
 from gsheet_desktop.board import Server, Snapshot, build_snapshot
 
@@ -37,11 +41,60 @@ class MainWindowTest(unittest.TestCase):
         # Qt 창을 만들려면 QApplication이 필요하고, 한 프로세스에 하나만 둘 수 있다.
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_config_needed_passes_through(self):
-        window = MainWindow(); got = []; window.config_requested.connect(lambda: got.append(1))
-        window.show_config_needed("설정 파일이 없습니다.")
+    def test_recheck_missing_invalid_then_valid_config(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "config.json"
+        self.enterContext(patch.dict(os.environ, {"GSHEET_DESKTOP_CONFIG": str(path)}))
+        window = MainWindow(close_to_tray=True)
+        self.addCleanup(window.hide)
+        # 실제 창과 파일 읽기는 그대로 두고 앱 실행 환경과 구글 계정 연결만 대신한다.
+        app = self.enterContext(patch.object(desktop, "QApplication")).return_value
+        self.enterContext(patch.object(desktop, "SingleInstance"))
+        self.enterContext(patch.object(desktop, "open_store"))
+        self.enterContext(patch.object(desktop, "apply_theme"))
+        self.enterContext(patch.object(desktop.QSystemTrayIcon, "isSystemTrayAvailable", return_value=True))
+        self.enterContext(patch.object(desktop.TrayIcon, "show"))
+        notify = self.enterContext(patch.object(desktop.TrayIcon, "notify"))
+        self.enterContext(patch.object(desktop, "MainWindow", return_value=window))
+        connect = self.enterContext(patch.object(desktop, "_connect_account"))
+        desktop.main()
+        view = window.login_view
         self.assertIs(window._pages.currentWidget(), window.login_view)
-        window.login_view.config_button.click(); self.assertEqual(got, [1])
+        view.recheck_button.click()
+        self.assertTrue(view.config_area.isVisible())
+        self.assertEqual(view.config_path.toPlainText(), str(path.parent))
+        self.assertTrue(view.login_button.isHidden())
+
+        for content, reason in (("{", "config.json을 읽을 수 없습니다"),
+                                ('{"spreadsheet_id":"sid"}', "config.json에 client_id 값이 없습니다")):
+            path.write_text(content, encoding="utf-8")
+            view.recheck_button.click()
+            self.assertEqual(view.guide_label.text(), reason)
+            self.assertEqual(view.config_path.toPlainText(), str(path))
+            self.assertTrue(view.recheck_button.isVisible())
+            self.assertTrue(view.login_button.isHidden())
+        connect.assert_not_called()
+
+        path.write_text('{"spreadsheet_id":"sid","client_id":"cid","client_secret":"sec"}', encoding="utf-8")
+        view.recheck_button.click()
+        self.assertTrue(view.login_button.isVisible())
+        self.assertTrue(view.config_area.isHidden())
+        connect.return_value.restore.assert_called_once_with()
+        # 이후 로그인 재시도에서 설정을 다시 읽고 계정 연결을 중복 생성하면 안 된다.
+        window.login_retry_requested.emit()
+        connect.assert_called_once()
+
+        # 파일을 넣고 로그인한 뒤에는 첫 숨김에서만 안내하고, 로그아웃 후에는 종료한다.
+        window.show_account_state("signed_in", "kim@example.kr")
+        for _ in range(2):
+            window.show()
+            window.close()
+            self.assertFalse(window.isVisible())
+        notify.assert_called_once()
+        app.exit.assert_not_called()
+        window.show_account_state("signed_out", None)
+        window.show()
+        window.close()
+        app.exit.assert_called_once_with(0)
 
     def test_settings_button_emits(self):
         window = self.signed_in(); got = []
@@ -58,8 +111,17 @@ class MainWindowTest(unittest.TestCase):
                 self.assertEqual(button.text(), text)
                 self.assertFalse(button.icon().isNull())
 
-    def test_title(self):
-        self.assertEqual(MainWindow().windowTitle(), "VPN서버 접속 현황")
+    def test_title_on_login_and_board(self):
+        window = MainWindow()
+        window.show_account_state("signed_out", None)
+        self.assertEqual(window.windowTitle(), "VPN서버 접속 현황 v1.0.0")
+        window.show_account_state("signed_in", "kim@example.kr")
+        window.show_snapshot(SNAP)
+        self.assertEqual(window.windowTitle(), "VPN서버 접속 현황 v1.0.0")
+
+    @patch("gsheet_desktop.__version__", "2.3.4")
+    def test_title_uses_package_version(self):
+        self.assertEqual(MainWindow().windowTitle(), "VPN서버 접속 현황 v2.3.4")
 
     def test_initial_size(self):
         window = MainWindow()
@@ -77,22 +139,54 @@ class MainWindowTest(unittest.TestCase):
             with self.subTest(available=available):
                 self.assertEqual(initial_size(QSize(*available)), QSize(*expected))
 
-    def test_close_hides_to_tray(self):
-        window = MainWindow(close_to_tray=True)
-        hidden = []
-        window.hidden_to_tray.connect(lambda: hidden.append(1))
+    def assert_close_requests(self, window, *, quit_app):
+        quit_requested, hidden = Mock(), Mock()
+        window.quit_requested.connect(quit_requested)
+        window.hidden_to_tray.connect(hidden)
         window.show()
         window.close()
-        self.assertFalse(window.isVisible())
-        self.assertEqual(len(hidden), 1)
+        if quit_app:
+            quit_requested.assert_called_once_with()
+            hidden.assert_not_called()
+        else:
+            quit_requested.assert_not_called()
+            hidden.assert_called_once_with()
+            self.assertFalse(window.isVisible())
+        window.hide()
+
+    def test_close_missing_or_invalid_config_quits(self):
+        for error in ("", "config.json을 읽을 수 없습니다"):
+            with self.subTest(error=error):
+                window = MainWindow(close_to_tray=True)
+                window.show_config_needed(Path("/Tools/config.json"), error)
+                self.assert_close_requests(window, quit_app=True)
+
+    def test_close_by_account_state(self):
+        for state, quit_app in (("signed_out", True), ("signing_in", True), ("signed_in", False),
+                                ("restoring", False), ("offline", False)):
+            with self.subTest(state=state):
+                window = MainWindow(close_to_tray=True)
+                window.show_account_state(state, "kim@example.kr" if state == "signed_in" else None)
+                self.assert_close_requests(window, quit_app=quit_app)
+
+    def test_close_after_sign_out_quits(self):
+        window = MainWindow(close_to_tray=True)
+        window.show_account_state("signed_in", "kim@example.kr")
+        window.show_account_state("signed_out", None)
+        self.assert_close_requests(window, quit_app=True)
 
     def test_close_without_tray_does_not_signal(self):
-        window = MainWindow()
-        hidden = []
-        window.hidden_to_tray.connect(lambda: hidden.append(1))
-        window.show()
-        window.close()
-        self.assertEqual(hidden, [])
+        for state in ("signed_out", "signed_in"):
+            with self.subTest(state=state):
+                window = MainWindow()
+                window.show_account_state(state, None)
+                requested = Mock()
+                window.hidden_to_tray.connect(requested)
+                window.quit_requested.connect(requested)
+                window.show()
+                self.assertTrue(window.close())
+                self.assertFalse(window.isVisible())
+                requested.assert_not_called()
 
     def test_history_newest_first(self):
         window = MainWindow()

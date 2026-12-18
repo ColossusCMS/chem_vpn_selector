@@ -1,6 +1,7 @@
 from collections import defaultdict, deque
 from collections.abc import Callable
 from datetime import datetime
+from pathlib import Path
 from time import monotonic
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal, Slot
@@ -11,7 +12,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from gsheet_desktop import APP_TITLE
+from gsheet_desktop import window_title
 from gsheet_desktop.alerts import Alert, reservation_queues, waiting_servers
 from gsheet_desktop.board import (
     STATUS_FREE, STATUS_IN_USE, Server, Snapshot, is_mine, my_servers, started_label,
@@ -19,6 +20,7 @@ from gsheet_desktop.board import (
 from gsheet_desktop.ui import theme
 from gsheet_desktop.ui.icons import ActionButton, IconButton, ProcessingLabel
 from gsheet_desktop.ui.login_view import LoginView
+from gsheet_desktop.ui.update_dialog import UpdateDialog
 
 
 def initial_size(available: QSize) -> QSize:
@@ -226,6 +228,7 @@ class _BoardLists(QWidget):
 
 class MainWindow(QMainWindow):
     hidden_to_tray = Signal()
+    quit_requested = Signal()
     refresh_requested = Signal()
     settings_requested = Signal()
     start_requested = Signal(str)
@@ -234,7 +237,6 @@ class MainWindow(QMainWindow):
     reserve_cancel_requested = Signal(str)
     finish_requested = Signal(str)
     reason_requested = Signal(str, str)
-    config_requested = Signal()
     login_requested = Signal()
     login_cancel_requested = Signal()
     login_retry_requested = Signal()
@@ -253,7 +255,10 @@ class MainWindow(QMainWindow):
         self._spin_timer.timeout.connect(self._advance_spin)
         self._email = ""
         self._close_to_tray = close_to_tray
-        self.setWindowTitle(APP_TITLE)
+        self._account_state = "signed_out"
+        self._update_dialog: UpdateDialog | None = None
+        self._pending_version: str | None = None
+        self.setWindowTitle(window_title())
         # 처음 크기만 정해 두면 사용자가 나중에 자유롭게 창 크기를 바꿀 수 있다.
         self.resize(initial_size(self.screen().availableGeometry().size()))
         self.setMinimumWidth(min(theme.MIN_WINDOW_WIDTH, self.width()))
@@ -265,7 +270,6 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self._pages)
         self.login_view = LoginView()
         self._pages.addWidget(self.login_view)
-        self.login_view.config_requested.connect(self.config_requested)
         self.login_view.login_requested.connect(self.login_requested)
         self.login_view.cancel_requested.connect(self.login_cancel_requested)
         self.login_view.retry_requested.connect(self.login_retry_requested)
@@ -344,6 +348,7 @@ class MainWindow(QMainWindow):
         # QTableWidget은 행과 열마다 QTableWidgetItem을 넣는 표다.
         # 시트와 내용이 달라지지 않도록 셀 편집을 막고 한 줄씩만 선택하게 한다.
         table = self.server_table = QTableWidget(0, 7)
+        table.setItemDelegate(theme.BoardItemDelegate(table))
         reason_title = "장기접속 사유(~종료예정일시)"
         table.setHorizontalHeaderLabels(["서버", "상태", "사용자", "시작 시각", reason_title, "예약", "동작"])
         # 좁은 창에서 말줄임된 머리글도 마우스를 올리면 끝까지 읽을 수 있다.
@@ -410,6 +415,18 @@ class MainWindow(QMainWindow):
         self._show_rows(snapshot, queues)
         if self._working_key:
             self._restore_working_button()
+
+    def refresh_theme(self) -> None:
+        # 다시 조회하거나 카드를 만들면 선택한 줄이나 작성 중인 사유를 잃을 수 있다.
+        # 스타일시트가 직접 칠하지 않는 그림과 표 항목만 갱신한다.
+        for button in (self.refresh_button, self.settings_button, self.logout_button):
+            button.refresh_icon()
+        table = self.server_table
+        for row in range(table.rowCount()):
+            for column in range(table.columnCount()):
+                item = table.item(row, column)
+                if item is not None:
+                    theme.style_board_item(item, column)
 
     def _show_rows(self, snapshot: Snapshot, queues: dict[str, tuple[Alert, ...]]) -> None:
         table = self.server_table
@@ -625,8 +642,41 @@ class MainWindow(QMainWindow):
         if self._refresh_until and monotonic() >= self._refresh_until:
             self._stop_refresh()
         self._sync_spin_timer()
+        if self._pending_version:
+            # 트레이에서 메인 창을 앞으로 가져오는 작업이 끝나야 안내가 그 위에 뜬다.
+            QTimer.singleShot(0, self, self._show_pending_update)
+
+    def offer_update(self, version: str, settings: QWidget | None = None) -> bool:
+        self._pending_version = version
+        return self._show_pending_update(settings)
+
+    def _show_pending_update(self, settings: QWidget | None = None) -> bool:
+        if not self._pending_version or not self.isVisible() or self.isMinimized():
+            return False
+        if self._update_dialog is None:
+            self._update_dialog = UpdateDialog(self._pending_version, settings or self)
+        else:
+            self._update_dialog.set_version(self._pending_version)
+            # 설정 창은 메인 창의 입력을 막는다. 수동 안내는 설정 창 위에서 조작할 수 있게 한다.
+            if settings is not None and self._update_dialog.parentWidget() is not settings:
+                self._update_dialog.setParent(settings, self._update_dialog.windowFlags())
+        self._pending_version = None
+        # QDialog.open()은 부모 창의 입력을 막으므로 메인 창도 조작할 수 있도록 show를 쓴다.
+        if not self._update_dialog.isVisible():
+            self._update_dialog.show()
+        if settings is not None:
+            self._update_dialog.raise_()
+            self._update_dialog.activateWindow()
+        return True
+
+    def detach_update_dialog(self, settings: QWidget) -> None:
+        # 설정 창이 삭제되어도 다음 자동 확인에서 같은 안내 창을 쓸 수 있게 한다.
+        if self._update_dialog is not None and self._update_dialog.parentWidget() is settings:
+            self._update_dialog.setParent(self, self._update_dialog.windowFlags())
 
     def hideEvent(self, event: QHideEvent) -> None:
+        if self._update_dialog is not None:
+            self._update_dialog.hide()
         self._spin_timer.stop()
         super().hideEvent(event)
 
@@ -689,6 +739,7 @@ class MainWindow(QMainWindow):
         self.account_label.show_greeting(self._email)
 
     def show_account_state(self, state: str, email: str | None) -> None:
+        self._account_state = state
         # 본문으로 전환할 때도 로그인 화면이 이전 시도의 주소를 버리도록 알린다.
         self._email = email or ""
         self.login_view.set_state(state)
@@ -704,10 +755,11 @@ class MainWindow(QMainWindow):
     def show_login_url(self, url: str) -> None:
         self.login_view.set_login_url(url)
 
-    def show_config_needed(self, text: str) -> None:
+    def show_config_needed(self, path: Path, error: str = "") -> None:
+        self._account_state = "signed_out"
         self._clear_indicators()
         self._pages.setCurrentWidget(self.login_view)
-        self.login_view.show_config_needed(text)
+        self.login_view.show_config_needed(path, error)
 
     def show_login_message(self, text: str) -> None:
         self.login_view.set_message(text)
@@ -724,6 +776,10 @@ class MainWindow(QMainWindow):
             super().closeEvent(event)
             return
         event.ignore()
+        # 저장된 로그인을 복원하거나 연결을 재시도할 때는 창을 닫아도 계속 기다린다.
+        if self._account_state not in ("signed_in", "restoring", "offline"):
+            self.quit_requested.emit()
+            return
         self.hide()
         self.hidden_to_tray.emit()
 

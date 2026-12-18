@@ -45,6 +45,48 @@ class AccountTest(unittest.TestCase):      # setUpClass에서 QApplication 준�
         a = self.make(); a.restore()
         self.assertEqual((a.state(), self.states), ("signed_out", []))
 
+    def test_cached_token_is_ready_when_signed_in_is_emitted(self):
+        for restore in (False, True):
+            with self.subTest(restore=restore):
+                account = self.make(
+                    login_flow=lambda cancel: Tokens("new", 4600, "rt", LOGIN.email),
+                    refresher=lambda rt: Tokens("restored", 4600, None, None),
+                    stored=LOGIN if restore else None,
+                )
+                # 버전 조회가 시작되는 바로 그 신호에서 첫 현황 조회 없이 확인한다.
+                seen = []
+
+                def on_state(state):
+                    if state == "signed_in":
+                        seen.append(account.cached_access_token())
+
+                account.state_changed.connect(on_state)
+                if restore:
+                    account.restore()
+                else:
+                    account.sign_in()
+                self.assertTrue(wait_for(lambda: bool(seen)))
+                self.assertEqual(seen, ["restored" if restore else "new"])
+
+    def test_cached_token_never_refreshes_or_expires_login(self):
+        calls = []
+        def refresh(token):
+            calls.append(token)
+            if len(calls) > 1:
+                raise AuthError("invalid_grant")
+            return Tokens("at", 1100, None, None)
+
+        account = self.make(refresher=refresh, stored=LOGIN)
+        self.assertIsNone(account.cached_access_token())
+        account.restore()
+        self.assertTrue(wait_for(lambda: account.state() == "signed_in"))
+        self.now = 1101
+        self.assertEqual(account.cached_access_token(), "at")
+        self.assertEqual(calls, ["rt"])
+        self.assertEqual(account.state(), "signed_in")
+        account.sign_out()
+        self.assertIsNone(account.cached_access_token())
+
     def test_restore_success(self):
         a = self.make(refresher=lambda rt: Tokens("at", 4600.0, None, None), stored=LOGIN); a.restore()
         self.assertTrue(wait_for(lambda: a.state() == "signed_in"))

@@ -157,6 +157,13 @@ class Account(QObject):
             self.sign_out()
             self.failed.emit(_EXPIRED)
 
+    def cached_access_token(self) -> str | None:
+        # 선택적인 버전 조회 때문에 토큰 갱신이나 로그인 만료 처리가 일어나지 않게 한다.
+        with self._lock:
+            if self._state != "signed_in" or self._cancel.is_set() or self._tokens is None:
+                return None
+            return self._tokens.access_token
+
     def access_token(self) -> str:
         # 조회 스레드가 동시에 요청해도 첫 번째 스레드만 갱신하도록 한다.
         with self._refresh_lock:

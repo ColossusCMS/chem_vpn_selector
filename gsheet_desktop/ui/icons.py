@@ -88,7 +88,7 @@ class ProcessingLabel(QLabel):
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
-        image = _frame("spinner", theme.BLUE_HOVER, self.angle, self.devicePixelRatioF())
+        image = _frame("spinner", theme.current.primary_hover, self.angle, self.devicePixelRatioF())
         with QPainter(self) as painter:
             painter.drawPixmap(0, (self.height() - theme.ICON_SIZE) // 2, image)
 
@@ -113,7 +113,7 @@ class ActionButton(QPushButton):
             painter.drawControl(QStyle.CE_PushButton, option)
 
 
-def button_icon(name: str, color: str = theme.INK) -> QIcon:
+def button_icon(name: str, color: str) -> QIcon:
     # Qt가 화면에 맞는 원본을 고르도록 100·125·150·200%에서 직접 그린다.
     # 비활성 색도 지정해 어두운 OS의 기본 아이콘 효과가 섞이지 않게 한다.
     icon = QIcon()
@@ -122,7 +122,7 @@ def button_icon(name: str, color: str = theme.INK) -> QIcon:
         image = _pixmap(name, pixels, color)
         icon.addPixmap(image, QIcon.Normal)
         icon.addPixmap(image, QIcon.Active)
-        icon.addPixmap(_pixmap(name, pixels, theme.MUTED), QIcon.Disabled)
+        icon.addPixmap(_pixmap(name, pixels, theme.current.muted), QIcon.Disabled)
     return icon
 
 
@@ -131,17 +131,22 @@ class IconButton(QPushButton):
 
     def __init__(self, text: str, name: str):
         super().__init__(text)
-        self._hover_icon = button_icon(name, theme.BLUE_HOVER)
-        self.setIcon(button_icon(name))
+        self._name = name
+        self.refresh_icon()
         self.setIconSize(QSize(theme.ICON_SIZE, theme.ICON_SIZE))
+
+    def refresh_icon(self) -> None:
+        # 미리 그린 아이콘은 스타일시트만 바꿔도 원래 색이 남는다.
+        self._hover_icon = button_icon(self._name, theme.current.primary_hover)
+        self.setIcon(button_icon(self._name, theme.current.ink))
 
     def initStyleOption(self, option: QStyleOptionButton) -> None:
         super().initStyleOption(option)
         # Qt는 키보드 포커스에도 Active를 쓴다. 글자처럼 마우스가 올라온
-        # 동안에만 파랑을 쓰도록 그리는 순간의 아이콘만 바꾼다.
+        # 동안에만 강조색을 쓰도록 그리는 순간의 아이콘만 바꾼다.
         hover = self.underMouse() and self.isEnabled()
         if self.angle is not None:
-            color = theme.BLUE_HOVER if hover else theme.INK
+            color = theme.current.primary_hover if hover else theme.current.ink
             option.icon = QIcon(_frame("refresh", color, self.angle, self.devicePixelRatioF()))
         elif hover:
             option.icon = self._hover_icon

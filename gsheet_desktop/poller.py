@@ -8,6 +8,7 @@ from PySide6.QtCore import QObject, Signal, Slot
 from gsheet_desktop.auth import AuthError
 from gsheet_desktop.board import Snapshot, build_snapshot
 from gsheet_desktop.config import Config
+from gsheet_desktop.settings import Settings
 from gsheet_desktop.sheets import HttpGet, SheetsError, a1, batch_get
 
 
@@ -71,7 +72,7 @@ class Poller(QObject):
     failed = Signal(str)
     _result = Signal(object, object)
 
-    def __init__(self, fetch: Callable[[], Snapshot], interval_seconds: float = 30):
+    def __init__(self, fetch: Callable[[], Snapshot], interval_seconds: float = Settings().poll_seconds):
         super().__init__()
         self._fetch = fetch
         self._interval = interval_seconds

@@ -36,9 +36,12 @@ class Notifier(QObject):
         # 여러 건 중 하나만 답했다면 빨간 점을 유지한다.
         self._tray.set_pending(count > 0)
 
+    def os_only(self, text: str) -> None:
+        self._tray.notify(APP_TITLE, text)
+
     def info(self, text: str) -> None:
         # OS에서 알림을 차단했더라도 메인 창에서는 읽을 수 있게 한다.
-        self._tray.notify(APP_TITLE, text)
+        self.os_only(text)
         self.history_added.emit(self._clock().strftime("%H:%M"), text)
 
     def ask(self, request: PopupRequest) -> None:

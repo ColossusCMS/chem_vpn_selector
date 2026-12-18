@@ -2,10 +2,9 @@ import sys
 import time
 import webbrowser
 from datetime import datetime
-from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtWidgets import QApplication, QFileDialog, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from gsheet_desktop import APP_TITLE
 from gsheet_desktop.account import Account, restore_delay
@@ -20,12 +19,10 @@ from gsheet_desktop.auth import AuthError, post_form, refresh_tokens, run_login_
 from gsheet_desktop.autostart import system_autostart, wants_hidden
 from gsheet_desktop.board import Snapshot, now_kst, parse_board
 from gsheet_desktop.check_watch import CheckWatch
-from gsheet_desktop.config import (
-    Config, ConfigError, ConfigMissing, config_path, import_config, load_config,
-)
+from gsheet_desktop.config import Config, ConfigError, ConfigMissing, config_path, load_config
 from gsheet_desktop.notify import Notifier
 from gsheet_desktop.poller import Poller, fetch_snapshot
-from gsheet_desktop.settings import open_store
+from gsheet_desktop.settings import Settings, SettingsStore, open_store
 from gsheet_desktop.sheets import (
     a1, append_values, batch_get, get_json, post_json, put_json, update_values,
 )
@@ -37,7 +34,10 @@ from gsheet_desktop.ui.popup import PopupWindow
 from gsheet_desktop.ui.settings_dialog import SettingsDialog
 from gsheet_desktop.ui.theme import apply_theme
 from gsheet_desktop.ui.tray import TrayIcon, make_icon
+from gsheet_desktop.ui.update_dialog import update_message
 from gsheet_desktop.usage_watch import UsageWatch
+from gsheet_desktop.version import VersionResult, VersionStatus
+from gsheet_desktop.version_watch import VersionWatch, fetch_version
 
 
 class _NoTray:
@@ -63,7 +63,8 @@ class _LoginBrowser(QObject):
         return True
 
 
-def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier, config: Config) -> Account:
+def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier, config: Config,
+                     store: SettingsStore, settings: Settings) -> Account:
     browser = _LoginBrowser(window)
     browser.url_ready.connect(window.show_login_url)
     account = Account(
@@ -73,13 +74,12 @@ def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier, 
             post_form, config.client_id, config.client_secret, rt, time.time()
         ),
     )
-    store = open_store()
-    settings = store.load()
     settings_dialog: SettingsDialog | None = None
     # 매번 조회 직전에 접근 토큰을 얻어 오래 켜 두어도 만료 전에 갱신한다.
     poller = Poller(lambda: fetch_snapshot(
         config, account.access_token(), account.email() or "", get_json, datetime.now()
     ), interval_seconds=settings.poll_seconds)
+    versions = VersionWatch(lambda: fetch_version(config, account.cached_access_token(), get_json))
     previous = account.state()
     # 숨김 시작 때도 로그인 복원이 끝날 때마다 다음 시도를 한 번만 예약한다.
     restore_timer = QTimer(window)
@@ -93,6 +93,22 @@ def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier, 
     latest: Snapshot | None = None
     session = object()
 
+    def version_found(version: str) -> None:
+        if not window.offer_update(version):
+            notifier.os_only(update_message(version))
+
+    def check_version() -> None:
+        # 사용자가 직접 요청했을 때만 현황 조회처럼 만료된 토큰을 갱신한다.
+        versions.check_now(lambda: fetch_version(config, account.access_token(), get_json))
+
+    def version_checked(result: VersionResult, manual: bool) -> None:
+        # 설정 창이 닫혔거나 수동 확인 도중 자동 결과가 먼저 도착하면 화면은 그대로 둔다.
+        if settings_dialog is None or versions.checking:
+            return
+        settings_dialog.show_version_result(result)
+        if manual and result.status == VersionStatus.NEW:
+            window.offer_update(result.version, settings_dialog)
+
     def show_settings() -> None:
         nonlocal settings_dialog
         if settings_dialog is not None:
@@ -102,20 +118,26 @@ def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier, 
         email = account.email()
         if account.state() != "signed_in" or not email:
             return
-        text = f"로그인: {latest.my_name} ({email})" if latest else f"로그인: {email}"
+        text = f"로그인 계정: {latest.my_name} ({email})" if latest else f"로그인 계정: {email}"
         # 실행 파일을 옮기거나 OS에서 등록을 바꿀 수 있어 창을 열 때마다 다시 확인한다.
         auto = system_autostart()
         enabled = auto is not None and auto.is_enabled()
         dialog = SettingsDialog(settings, enabled, auto is not None, text, window)
+        if versions.checking:
+            dialog.show_checking()
+        elif versions.result is not None:
+            dialog.show_version_result(versions.result)
 
-        def finish_settings(result: int) -> None:
-            nonlocal settings, settings_dialog
-            settings_dialog = None
-            dialog.deleteLater()
-            if result != SettingsDialog.DialogCode.Accepted or account.state() != "signed_in":
+        def apply_settings(updated: Settings, start_on_login: bool) -> None:
+            nonlocal settings, enabled
+            if account.state() != "signed_in":
                 return
-            settings, start_on_login = dialog.values()
+            previous_theme = settings.theme
+            settings = updated
             store.save(settings)
+            if settings.theme != previous_theme:
+                apply_theme(app, settings.theme)
+                window.refresh_theme()
             usage_watch.set_interval(settings.usage_hours)
             turn_watch.set_poll_seconds(settings.poll_seconds)
             poller.set_interval(settings.poll_seconds)
@@ -123,11 +145,23 @@ def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier, 
                 try:
                     auto.set_enabled(start_on_login)
                 except OSError:
+                    # 나머지 설정은 이미 적용했다. 실패한 항목만 직전 상태로 되돌린다.
+                    dialog.autostart_check.setChecked(enabled)
                     notifier.info("자동 실행을 설정하지 못했습니다.")
+                    return
+                enabled = start_on_login
             notifier.info("설정을 저장했습니다")
+
+        def finish_settings() -> None:
+            nonlocal settings_dialog
+            window.detach_update_dialog(dialog)
+            settings_dialog = None
+            dialog.deleteLater()
 
         # open은 창을 띄운 뒤 바로 돌아온다. 설정을 고르는 동안에도 조회 결과를 받는다.
         settings_dialog = dialog
+        dialog.check_requested.connect(check_version)
+        dialog.apply_requested.connect(apply_settings)
         dialog.finished.connect(finish_settings)
         dialog.open()
 
@@ -307,7 +341,9 @@ def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier, 
         window.show_account_state(state, account.email())
         if state == "signed_in":
             poller.start()
+            versions.start()
         else:
+            versions.stop()
             # 이전 계정의 표와 카드를 다음 로그인까지 남겨 두지 않는다.
             cancel_actions()
             poller.stop()
@@ -355,6 +391,8 @@ def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier, 
     runner.failed.connect(action_result)
     poller.snapshot_ready.connect(show_snapshot)
     poller.failed.connect(show_error)
+    versions.found.connect(version_found)
+    versions.checked.connect(version_checked)
     window.refresh_requested.connect(poller.refresh_now)
     window.settings_requested.connect(show_settings)
     restore_timer.timeout.connect(retry_restore)
@@ -369,6 +407,7 @@ def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier, 
     app.aboutToQuit.connect(cancel_actions)
     app.aboutToQuit.connect(runner.shutdown)
     app.aboutToQuit.connect(poller.shutdown)
+    app.aboutToQuit.connect(versions.shutdown)
     app.aboutToQuit.connect(account.shutdown)
     return account
 
@@ -380,12 +419,16 @@ def main() -> int:
     # Windows에서 표시 이름을 따로 지정하면 Qt가 '설정' 등 대화 상자 제목에도
     # 프로그램 이름을 덧붙인다. 이름이 필요한 창과 알림에만 APP_TITLE을 쓴다.
     app.setWindowIcon(make_icon(False))
-    apply_theme(app)
 
     # 두 번째 실행은 기존 창을 깨웠으므로 별도의 창이나 트레이를 만들 필요가 없다.
     single = SingleInstance("gsheet-desktop")
     if not single.is_primary():
         return 0
+
+    # 설정 파일 안내와 로그인 화면도 처음부터 저장해 둔 테마로 보인다.
+    store = open_store()
+    settings = store.load()
+    apply_theme(app, settings.theme)
 
     # 창과 트레이를 변수에 보관하지 않으면 Python이 객체를 바로 정리할 수 있다.
     if QSystemTrayIcon.isSystemTrayAvailable():
@@ -404,6 +447,8 @@ def main() -> int:
     if isinstance(tray, TrayIcon):
         # 아이콘이나 OS 알림을 누르거나 열기를 고르면 메인 창을 앞으로 가져온다.
         tray.open_requested.connect(window.show_and_raise)
+        # 로그인 전 창 닫기도 트레이 메뉴와 같은 종료 절차로 진행 중인 로그인을 정리한다.
+        window.quit_requested.connect(tray.quit_requested)
         # quit()은 창 닫기를 먼저 시도해 팝업이 떠 있으면 메인 창의 숨기기 동작에
         # 막힐 수 있다. 명시적인 종료는 이벤트 루프를 끝내고 aboutToQuit에서 정리한다.
         tray.quit_requested.connect(lambda: app.exit(0))
@@ -424,39 +469,26 @@ def main() -> int:
     if not hidden:
         window.show()
     account: Account | None = None
+    path = config_path().absolute()
 
     def start_account() -> None:
         nonlocal account
         try:
-            config = load_config(config_path())
+            config = load_config(path)
         except ConfigMissing:
-            window.show_config_needed("설정 파일이 없습니다. 관리자에게 받은 config.json을 선택해 주세요.")
+            window.show_config_needed(path)
             return
         except ConfigError as error:
-            window.show_config_needed(str(error))
+            window.show_config_needed(path, error.reason)
             return
 
-        # 설정을 읽은 뒤 한 번만 로그인과 조회를 연결한다. 실패한 선택은 다시 시도할 수 있다.
-        window.config_requested.disconnect(choose_config)
+        # 설정을 읽은 뒤부터 재시도 신호는 계정 복구만 담당한다.
+        window.login_retry_requested.disconnect(start_account)
         window.show_account_state("signed_out", None)
-        account = _connect_account(app, window, notifier, config)
+        account = _connect_account(app, window, notifier, config, store, settings)
         account.restore()
 
-    def choose_config() -> None:
-        filename, _ = QFileDialog.getOpenFileName(window, "설정 파일 가져오기", "", "설정 파일 (*.json)")
-        if not filename:
-            return
-        try:
-            import_config(Path(filename))
-        except ConfigError as error:
-            window.show_config_needed(f"이 파일은 사용할 수 없습니다. {error}")
-        except OSError:
-            window.show_config_needed("설정 파일을 복사하지 못했습니다.")
-        else:
-            # 직접 지정한 환경 변수도 첫 실행과 같은 우선순위로 적용한다.
-            start_account()
-
-    window.config_requested.connect(choose_config)
+    window.login_retry_requested.connect(start_account)
     start_account()
     # 저장된 로그인이 없으면 처음부터 signed_out이라 상태 변경 신호가 오지 않는다.
     if hidden and (account is None or account.state() == "signed_out"):

@@ -1,24 +1,127 @@
-"""서버 현황판의 밝은 테마. 화면은 각 요소의 역할만 알려 준다."""
+"""창의 배치와 무관하게 바꿀 수 있는 색을 역할별로 모은다."""
+
+from dataclasses import dataclass
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPalette
-from PySide6.QtWidgets import QApplication, QStyle, QStyleFactory, QTableWidgetItem, QWidget
+from PySide6.QtWidgets import (
+    QApplication, QStyle, QStyleFactory, QStyledItemDelegate, QStyleOptionViewItem,
+    QTableWidgetItem, QWidget,
+)
 
 from gsheet_desktop.board import STATUS_FREE, STATUS_IN_USE
 
-# 넓은 바탕은 푸른 회색으로 낮추고, 읽거나 입력할 곳만 흰색으로 띄운다.
-CANVAS, PAPER, STRIPE = "#F3F6FB", "#FFFFFF", "#F8FAFE"
-INK, SECONDARY, MUTED = "#192B46", "#52657E", "#627089"
-LINE, EDGE, HEADER = "#D6DFEC", "#B2C2D9", "#EAF0F8"
-CHECK_EDGE, SELECT_EDGE = "#8699B6", "#8FB3F1"
 
-# 파랑은 내 작업과 실행, 초록은 빈 서버, 주황은 시간이 걸리거나 확인할 상황이다.
-BLUE, BLUE_HOVER, BLUE_DOWN = "#245BD6", "#194DBF", "#113D9D"
-TINT, SELECTED, FOCUS = "#ECF3FF", "#DBE9FF", "#0A306F"
-FREE, OCCUPIED = "#007456", "#92500E"
-WARNING_BG, WARNING_EDGE = "#FFF6DE", "#EAA742"
-# 종료와 취소는 버튼이 반복되어도 빨간 면이 표를 채우지 않게 한다.
-DANGER, ROSE, ROSE_EDGE = "#AB3047", "#FFF6F6", "#EAB9C1"
+@dataclass(frozen=True)
+class Theme:
+    id: str
+    name: str
+    dark: bool
+    canvas: str
+    paper: str
+    stripe: str
+    ink: str
+    secondary: str
+    muted: str
+    line: str
+    edge: str
+    header: str
+    check_edge: str
+    select_edge: str
+    primary: str
+    primary_hover: str
+    primary_down: str
+    tint: str
+    selected: str
+    focus: str
+    free: str
+    occupied: str
+    warning_bg: str
+    warning_edge: str
+    danger: str
+    rose: str
+    rose_edge: str
+
+
+# 첫 항목은 설정 항목이 없거나 읽을 수 없을 때의 기본값이다. 이 순서로 설정 창에도 표시한다.
+THEMES = (
+    Theme("daylight", "Daylight", dark=False,
+          canvas="#F3F6FB", paper="#FFFFFF", stripe="#F8FAFE",
+          ink="#192B46", secondary="#52657E", muted="#5E6C85",
+          line="#D6DFEC", edge="#B2C2D9", header="#EAF0F8",
+          check_edge="#8699B6", select_edge="#8FB3F1",
+          primary="#245BD6", primary_hover="#194DBF", primary_down="#113D9D",
+          tint="#ECF3FF", selected="#DBE9FF", focus="#0A306F",
+          free="#007456", occupied="#92500E",
+          warning_bg="#FFF6DE", warning_edge="#EAA742",
+          danger="#AB3047", rose="#FFF6F6", rose_edge="#EAB9C1"),
+    Theme("deep-ocean", "Deep Ocean", dark=True,
+          canvas="#101B2B", paper="#19283D", stripe="#1D2F47",
+          ink="#E5EDF9", secondary="#A6BAD4", muted="#97ACC7",
+          line="#324661", edge="#516C89", header="#243852",
+          check_edge="#86A2C3", select_edge="#5697CA",
+          primary="#7CC7FF", primary_hover="#A1D6FF", primary_down="#62B2EB",
+          tint="#1C3955", selected="#214666", focus="#CDEBFF",
+          free="#62DFA9", occupied="#FFC27D",
+          warning_bg="#3C3026", warning_edge="#B88049",
+          danger="#FF9DA9", rose="#392534", rose_edge="#884658"),
+    Theme("dark-gold", "Dark Gold", dark=True,
+          canvas="#0C0C0D", paper="#18181A", stripe="#1D1D1F",
+          ink="#F2F2F2", secondary="#BDBDC2", muted="#AAAAB2",
+          line="#343436", edge="#5A5A5F", header="#29292C",
+          check_edge="#929298", select_edge="#A99957",
+          primary="#F5DC75", primary_hover="#FCE896", primary_down="#E7C451",
+          tint="#302D21", selected="#423A1F", focus="#FFF1B4",
+          free="#76E4A1", occupied="#FFA965",
+          warning_bg="#3A2718", warning_edge="#975627",
+          danger="#FF9299", rose="#3D1D23", rose_edge="#94404D"),
+    Theme("evergreen", "Evergreen", dark=False,
+          canvas="#EBF5F0", paper="#FBFEFC", stripe="#F2F9F5",
+          ink="#142F2B", secondary="#425F59", muted="#506960",
+          line="#C7DCD3", edge="#9ABBB2", header="#DDEEE6",
+          check_edge="#679184", select_edge="#64AB98",
+          primary="#00665B", primary_hover="#00564F", primary_down="#004239",
+          tint="#D7F0E8", selected="#C4E8DC", focus="#093F38",
+          free="#246317", occupied="#8A4707",
+          warning_bg="#FFF2D8", warning_edge="#C98B33",
+          danger="#A82942", rose="#FFF2F3", rose_edge="#DFA2AE"),
+    Theme("lavender-mist", "Lavender Mist", dark=False,
+          canvas="#F5F1FC", paper="#FFFEFF", stripe="#FAF8FE",
+          ink="#261C3B", secondary="#625479", muted="#6C5C7D",
+          line="#DFD5F1", edge="#C1AFD9", header="#EFE8FA",
+          check_edge="#9780B6", select_edge="#B49BEA",
+          primary="#713EC3", primary_hover="#6430B2", primary_down="#4F2396",
+          tint="#EFE6FF", selected="#E5D8FD", focus="#371364",
+          free="#006543", occupied="#89470B",
+          warning_bg="#FFF2DB", warning_edge="#DC9130",
+          danger="#AC214A", rose="#FFF2F6", rose_edge="#E6A8BC"),
+    Theme("warm-paper", "Warm Paper", dark=False,
+          canvas="#FAF2E4", paper="#FFFDF7", stripe="#FDF8EE",
+          ink="#392919", secondary="#6F5740", muted="#765D41",
+          line="#E5D5BA", edge="#CDB58D", header="#F4E8D1",
+          check_edge="#A68756", select_edge="#D89845",
+          primary="#99510B", primary_hover="#804006", primary_down="#653005",
+          tint="#FFEDC8", selected="#FFE1A8", focus="#522A08",
+          free="#14643B", occupied="#903D06",
+          warning_bg="#FFECCA", warning_edge="#CA7B1B",
+          danger="#A42035", rose="#FFEEE8", rose_edge="#E39B96"),
+    Theme("monochrome", "Monochrome", dark=False,
+          canvas="#EFF0F1", paper="#FFFFFF", stripe="#F7F8F9",
+          ink="#171A1E", secondary="#474D56", muted="#565F69",
+          line="#D3D7DA", edge="#A5ADB5", header="#E8EBEE",
+          check_edge="#737E8A", select_edge="#858F9C",
+          primary="#303842", primary_hover="#252D36", primary_down="#151C24",
+          tint="#E8ECF0", selected="#DAE1E8", focus="#11151B",
+          free="#006541", occupied="#904608",
+          warning_bg="#FFF3DE", warning_edge="#D58D39",
+          danger="#AD253B", rose="#FFF1F3", rose_edge="#E3AAB3"),
+)
+current = THEMES[0]
+
+
+def get_theme(theme_id: str) -> Theme:
+    return next((t for t in THEMES if t.id == theme_id), THEMES[0])
+
 
 # Qt의 논리 픽셀이라 화면 배율을 따른다. 글꼴 종류는 OS가 고른 한글 글꼴을 살린다.
 BODY, SMALL, TITLE, CARD_TITLE, GUIDE, LOGIN_BUTTON = 13, 12, 15, 20, 21, 14
@@ -59,9 +162,11 @@ REASON_SPACE = 96
 ACTION_MARGINS, ACTION_GAP = (6, 6, 10, 6), 8
 LOGIN_SIZE, LOGIN_GAP = (232, 44), 20
 LOGIN_MARGINS = (32, 32, 32, 32)
-SETTINGS_WIDTH, SETTINGS_GAP, FIELD_GAP = 400, 18, 12
-SETTINGS_MARGINS = (24, 22, 24, 22)
+CONFIG_WIDTH, CONFIG_PATH_MAX_HEIGHT = 600, 132
+SETTINGS_WIDTH, SETTINGS_GAP, FIELD_GAP = 460, 24, 17
+SETTINGS_MARGINS = (32, 30, 32, 30)
 SPIN_SIZE, DIALOG_SIZE = (134, 34), (84, 34)
+UPDATE_WIDTH, UPDATE_MARGINS = 364, (24, 24, 24, 24)
 QUESTION_MARGINS, POPUP_MARGINS = (18, 10, 18, 10), (0, 6, 0, 6)
 
 
@@ -76,7 +181,8 @@ def action_variant(label: str) -> str:
 
 
 def action_text_color(variant: str) -> str:
-    return {"primary": PAPER, "accent": BLUE_HOVER, "danger": DANGER}.get(variant, INK)
+    return {"primary": current.paper, "accent": current.primary_hover,
+            "danger": current.danger}.get(variant, current.ink)
 
 
 def board_column_widths(width: int, name_width: int) -> tuple[int | None, ...]:
@@ -96,11 +202,11 @@ def style_board_item(item: QTableWidgetItem, column: int) -> None:
     item.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter if left else Qt.AlignCenter)
     color = None
     if column == 0:
-        color = INK
+        color = current.ink
     elif column == 1:
-        color = {STATUS_FREE: FREE, STATUS_IN_USE: OCCUPIED}.get(text)
+        color = {STATUS_FREE: current.free, STATUS_IN_USE: current.occupied}.get(text)
     elif (column == 2 and text == "나") or (column == 5 and text.startswith("내가 ")):
-        color = BLUE_HOVER
+        color = current.primary_hover
     if color:
         item.setForeground(QColor(color))
         font = item.font()
@@ -118,156 +224,188 @@ def use_fusion(*widgets: QWidget) -> None:
             widget.setStyle(fusion)
 
 
-def apply_theme(app: QApplication) -> None:
-    # 메뉴와 운영체제 스타일은 그대로 둔다. 창별로 밝은 기본색을 주어
-    # 비활성 창이나 OS 어두운 모드에서도 배경과 글자가 함께 바뀌게 한다.
-    fusion = QStyleFactory.create("Fusion")
-    fusion.setParent(app)
-    fusion.setObjectName("boardFusion")
-    app.setStyleSheet(_STYLE)
+class BoardItemDelegate(QStyledItemDelegate):
+    def initStyleOption(self, option: QStyleOptionViewItem, index) -> None:
+        super().initStyleOption(option, index)
+        # 선택 강조색이 서버 상태와 내 예약의 의미를 덮지 않게 칸마다 글자색을 유지한다.
+        color = index.data(Qt.ForegroundRole)
+        option.palette.setBrush(QPalette.HighlightedText, color or QColor(current.ink))
+
+
+def apply_theme(app: QApplication, theme_id: str = "daylight") -> None:
+    global current
+    current = c = get_theme(theme_id)
+    # 운영체제가 그리는 제목 줄에도 창 바탕의 밝기를 알려 준다.
+    app.styleHints().setColorScheme(Qt.ColorScheme.Dark if c.dark else Qt.ColorScheme.Light)
+    if not app.findChild(QStyle, "boardFusion"):
+        fusion = QStyleFactory.create("Fusion")
+        fusion.setParent(app)
+        fusion.setObjectName("boardFusion")
     palette = QPalette()
     for role, color in (
-        (QPalette.Window, CANVAS), (QPalette.WindowText, INK),
-        (QPalette.Base, PAPER), (QPalette.AlternateBase, STRIPE), (QPalette.Text, INK),
-        (QPalette.Button, PAPER), (QPalette.ButtonText, INK),
-        (QPalette.Highlight, BLUE), (QPalette.HighlightedText, PAPER),
-        (QPalette.PlaceholderText, MUTED), (QPalette.Accent, BLUE),
-        (QPalette.Light, PAPER), (QPalette.Midlight, STRIPE), (QPalette.Mid, LINE),
-        (QPalette.Dark, EDGE), (QPalette.Shadow, SECONDARY),
+        (QPalette.Window, c.canvas), (QPalette.WindowText, c.ink),
+        (QPalette.Base, c.paper), (QPalette.AlternateBase, c.stripe), (QPalette.Text, c.ink),
+        (QPalette.Button, c.paper), (QPalette.ButtonText, c.ink),
+        (QPalette.Highlight, c.primary), (QPalette.HighlightedText, c.paper),
+        (QPalette.PlaceholderText, c.muted), (QPalette.Accent, c.primary),
+        (QPalette.Light, c.paper), (QPalette.Midlight, c.stripe), (QPalette.Mid, c.line),
+        (QPalette.Dark, c.edge), (QPalette.Shadow, c.secondary),
     ):
         palette.setColor(role, QColor(color))
     for role in (QPalette.Text, QPalette.WindowText, QPalette.ButtonText):
-        palette.setColor(QPalette.Disabled, role, QColor(MUTED))
-    for name in ("MainWindow", "SettingsDialog", "PopupWindow", "QTableWidget",
-                 "QListWidget", "QLineEdit"):
-        app.setPalette(palette, name)
+        palette.setColor(QPalette.Disabled, role, QColor(c.muted))
+    app.setPalette(palette)
     # Fusion은 Window 색으로 숫자 칸 외곽선을, Base 색으로 체크 표시 바탕을 만든다.
-    palette.setColor(QPalette.Window, QColor(EDGE))
-    palette.setColor(QPalette.Button, QColor(STRIPE))
+    palette.setColor(QPalette.Window, QColor(c.edge))
+    palette.setColor(QPalette.Button, QColor(c.stripe))
     app.setPalette(palette, "QSpinBox")
-    palette.setColor(QPalette.Base, QColor(SELECTED))
+    app.setPalette(palette, "QComboBox")
+    palette.setColor(QPalette.Base, QColor(c.selected))
     app.setPalette(palette, "QCheckBox")
+    app.setStyleSheet(_style(c))
 
 
 # 포커스와 누름은 테두리 두께와 위아래 여백을 맞바꿔 버튼 크기를 유지한다.
-_STYLE = f"""
-MainWindow, SettingsDialog, QScrollArea#boardArea, QWidget#boardBody {{
-    background: {CANVAS}; border: none;
+def _style(c: Theme) -> str:
+    return f"""
+MainWindow, SettingsDialog, UpdateDialog, QScrollArea#boardArea, QWidget#boardBody {{
+    background: {c.canvas}; border: none;
 }}
-QLabel, QCheckBox, QPushButton, QLineEdit, QSpinBox, QTableWidget, QListWidget {{
-    font-size: {BODY}px; color: {INK};
+QLabel, QCheckBox, QPushButton, QLineEdit, QSpinBox, QComboBox, QTableWidget, QListWidget {{
+    font-size: {BODY}px; color: {c.ink};
 }}
 QLabel#heading {{ font-size: {TITLE}px; font-weight: bold; }}
 QLabel#guide {{ font-size: {GUIDE}px; font-weight: bold; }}
-QLabel#account {{ font-size: {GREETING_TEXT}px; font-weight: bold; color: {INK}; }}
-QLabel#secondary {{ color: {SECONDARY}; }}
-QLabel#processing {{ color: {BLUE_HOVER}; font-weight: bold; }}
-QLabel#remaining {{ color: {OCCUPIED}; font-weight: bold; }}
+QLabel#configHint {{ font-size: {TITLE}px; color: {c.secondary}; }}
+QTextEdit#configPath {{
+    font-size: {LOGIN_BUTTON}px; color: {c.ink}; background: {c.paper}; padding: 12px 16px;
+    selection-background-color: {c.primary}; selection-color: {c.paper};
+    border: 1px solid {c.edge}; border-radius: {PANEL_RADIUS}px;
+}}
+QLabel#account {{ font-size: {GREETING_TEXT}px; font-weight: bold; color: {c.ink}; }}
+QLabel#secondary {{ color: {c.secondary}; }}
+QLabel#newVersion {{ color: {c.primary}; }}
+QLabel#processing {{ color: {c.primary_hover}; font-weight: bold; }}
+QLabel#remaining {{ color: {c.occupied}; font-weight: bold; }}
 QLabel#warning {{
-    color: {OCCUPIED}; background: {WARNING_BG}; border: 1px solid {WARNING_EDGE};
-    border-left: 4px solid {WARNING_EDGE}; border-radius: {CONTROL_RADIUS}px; padding: 8px 12px;
+    color: {c.danger}; background: {c.rose}; border: 1px solid {c.rose_edge};
+    border-left: 4px solid {c.danger}; border-radius: {CONTROL_RADIUS}px; padding: 8px 12px;
 }}
 QScrollArea#cardArea {{
-    background: {PAPER}; border: 1px solid {LINE}; border-radius: {PANEL_RADIUS}px;
+    background: {c.paper}; border: 1px solid {c.line}; border-radius: {PANEL_RADIUS}px;
 }}
 QWidget#cardStrip {{ background: transparent; }}
-QLabel#emptyCards {{ color: {SECONDARY}; font-size: {EMPTY_TEXT}px; }}
+QLabel#emptyCards {{ color: {c.secondary}; font-size: {EMPTY_TEXT}px; }}
 QFrame#serverCard {{
-    background: {TINT}; border: 1px solid {SELECT_EDGE}; border-left: 4px solid {BLUE};
+    background: {c.tint}; border: 1px solid {c.select_edge}; border-left: 4px solid {c.primary};
     border-radius: {PANEL_RADIUS}px;
 }}
-QFrame#serverCard QLabel#heading {{ color: {BLUE_HOVER}; font-size: {CARD_TITLE}px; }}
-QLabel#reasonCaption {{ color: {SECONDARY}; font-weight: bold; font-size: {SMALL}px; }}
+QFrame#serverCard QLabel#heading {{ color: {c.primary_hover}; font-size: {CARD_TITLE}px; }}
+QLabel#reasonCaption {{ color: {c.secondary}; font-weight: bold; font-size: {SMALL}px; }}
 QLabel#queue {{
-    font-weight: bold; color: {SECONDARY}; padding: 2px 8px;
+    font-weight: bold; color: {c.secondary}; padding: 2px 8px;
     border: 1px solid transparent; border-radius: {PANEL_RADIUS}px;
 }}
 QLabel#queue[waiting="true"] {{
-    color: {OCCUPIED}; background: {WARNING_BG}; border-color: {WARNING_EDGE};
+    color: {c.occupied}; background: {c.warning_bg}; border-color: {c.warning_edge};
 }}
 QLabel#settingsAccount {{
-    font-weight: bold; color: {INK}; padding-bottom: 14px; border-bottom: 1px solid {LINE};
+    font-weight: bold; color: {c.ink}; padding-bottom: 14px; border-bottom: 1px solid {c.line};
 }}
-QScrollArea#questions {{ border: 1px solid {EDGE}; background: {PAPER}; }}
-QWidget#questionList {{ background: {PAPER}; }}
-QFrame#separator {{ border: none; background: {LINE}; max-height: 1px; }}
+QScrollArea#questions {{ border: 1px solid {c.edge}; background: {c.paper}; }}
+QWidget#questionList {{ background: {c.paper}; }}
+QFrame#separator {{ border: none; background: {c.line}; max-height: 1px; }}
 
 QPushButton {{
-    background: {PAPER}; border: 1px solid {EDGE}; border-radius: {CONTROL_RADIUS}px;
+    background: {c.paper}; border: 1px solid {c.edge}; border-radius: {CONTROL_RADIUS}px;
     font-weight: bold; padding: 5px 12px; outline: none;
 }}
-QPushButton:hover {{ background: {STRIPE}; border-color: {BLUE}; color: {BLUE_HOVER}; }}
-QPushButton:pressed {{ background: {SELECTED}; }}
-QPushButton[variant="primary"] {{ background: {BLUE}; color: {PAPER}; border-color: {BLUE}; }}
-QPushButton[variant="primary"]:hover {{ background: {BLUE_HOVER}; border-color: {BLUE_DOWN}; }}
-QPushButton[variant="primary"]:pressed {{ background: {BLUE_DOWN}; }}
-QPushButton[variant="accent"] {{ background: {TINT}; color: {BLUE_HOVER}; border-color: {EDGE}; }}
-QPushButton[variant="accent"]:hover {{ background: {SELECTED}; border-color: {BLUE}; }}
-QPushButton[variant="accent"]:pressed {{ background: {EDGE}; color: {FOCUS}; }}
-QPushButton[variant="danger"] {{ color: {DANGER}; background: {ROSE}; border-color: {ROSE_EDGE}; }}
-QPushButton[variant="danger"]:hover {{ background: {PAPER}; border-color: {DANGER}; }}
-QPushButton[variant="danger"]:pressed {{ background: {ROSE_EDGE}; color: {INK}; }}
+QPushButton:hover {{ background: {c.stripe}; border-color: {c.primary}; color: {c.primary_hover}; }}
+QPushButton:pressed {{ background: {c.selected}; }}
+QPushButton[variant="primary"] {{ background: {c.primary}; color: {c.paper}; border-color: {c.primary}; }}
+QPushButton[variant="primary"]:hover {{ background: {c.primary_hover}; border-color: {c.primary_down}; }}
+QPushButton[variant="primary"]:pressed {{ background: {c.primary_down}; }}
+QPushButton[variant="accent"] {{ background: {c.tint}; color: {c.primary_hover}; border-color: {c.edge}; }}
+QPushButton[variant="accent"]:hover {{ background: {c.selected}; border-color: {c.primary}; }}
+QPushButton[variant="accent"]:pressed {{ background: {c.edge}; color: {c.focus}; }}
+QPushButton[variant="danger"] {{ color: {c.danger}; background: {c.rose}; border-color: {c.rose_edge}; }}
+QPushButton[variant="danger"]:hover {{ background: {c.paper}; border-color: {c.danger}; }}
+QPushButton[variant="danger"]:pressed {{ background: {c.rose_edge}; color: {c.ink}; }}
 QPushButton:enabled:hover {{ border-width: 2px; padding: 4px 11px; }}
-QPushButton:enabled:focus {{ border: 3px solid {FOCUS}; padding: 3px 10px; }}
+QPushButton:enabled:focus {{ border: 3px solid {c.focus}; padding: 3px 10px; }}
 QPushButton:enabled:pressed {{ border-width: 2px; padding: 5px 11px 3px; }}
 QPushButton:disabled, QPushButton[variant]:disabled {{
-    background: {HEADER}; color: {MUTED}; border: 1px dashed {EDGE}; font-weight: normal;
+    background: {c.header}; color: {c.muted}; border: 1px solid {c.line}; font-weight: normal;
 }}
-/* 표와 카드가 한꺼번에 잠겨도 점선이 반복되지 않게 한다. */
-ActionButton[variant]:disabled {{ border: 1px solid {LINE}; }}
+QPushButton#repoLink {{
+    color: {c.primary}; background: transparent; border: none; padding: 4px 0;
+    font-weight: normal;
+}}
+QPushButton#repoLink[download="true"] {{ text-decoration: underline; }}
+QPushButton#repoLink:hover, QPushButton#repoLink:focus {{
+    color: {c.primary_hover}; text-decoration: underline;
+}}
 LoginView QPushButton {{ font-size: {LOGIN_BUTTON}px; border-radius: {PANEL_RADIUS}px; }}
 
 QLineEdit {{
-    background: {PAPER}; border: 1px solid {EDGE}; border-radius: {CONTROL_RADIUS}px;
-    padding: 5px 8px; selection-background-color: {BLUE}; selection-color: {PAPER};
+    background: {c.paper}; border: 1px solid {c.edge}; border-radius: {CONTROL_RADIUS}px;
+    padding: 5px 8px; selection-background-color: {c.primary}; selection-color: {c.paper};
 }}
-QLineEdit:hover {{ border-color: {BLUE}; }}
-QLineEdit:focus {{ border: 2px solid {BLUE}; padding: 4px 7px; }}
-QSpinBox {{ padding-left: 6px; selection-background-color: {BLUE}; selection-color: {PAPER}; }}
-QSpinBox:disabled {{ color: {MUTED}; background: {HEADER}; }}
+QLineEdit:hover {{ border-color: {c.primary}; }}
+QLineEdit:focus {{ border: 2px solid {c.primary}; padding: 4px 7px; }}
+QComboBox {{ padding-left: 6px; }}
+QComboBox QAbstractItemView {{
+    background: {c.paper}; color: {c.ink}; border: 1px solid {c.edge};
+    font-size: {BODY}px; selection-background-color: {c.selected}; selection-color: {c.ink};
+    outline: none;
+}}
+QComboBox QAbstractItemView::item {{ padding: 7px 8px; }}
+QSpinBox {{ padding-left: 6px; selection-background-color: {c.primary}; selection-color: {c.paper}; }}
+QSpinBox:disabled {{ color: {c.muted}; background: {c.header}; }}
 QCheckBox {{ spacing: 8px; }}
-QCheckBox:disabled {{ color: {MUTED}; }}
+QCheckBox:disabled {{ color: {c.muted}; }}
 QCheckBox::indicator {{ width: 17px; height: 17px; }}
 QCheckBox::indicator:unchecked {{
-    width: 15px; height: 15px; background: {PAPER}; border: 1px solid {CHECK_EDGE}; border-radius: 4px;
+    width: 15px; height: 15px; background: {c.paper}; border: 1px solid {c.check_edge}; border-radius: 4px;
 }}
-QCheckBox::indicator:unchecked:enabled:hover {{ border-color: {BLUE}; background: {SELECTED}; }}
-QCheckBox::indicator:unchecked:disabled {{ border: 1px dashed {EDGE}; background: {HEADER}; }}
-QCheckBox:checked:enabled {{ color: {BLUE_HOVER}; font-weight: bold; }}
-QCheckBox:hover {{ color: {BLUE}; }}
-QCheckBox:pressed {{ color: {FOCUS}; }}
-QCheckBox:focus {{ color: {BLUE_DOWN}; text-decoration: underline; }}
+QCheckBox::indicator:unchecked:enabled:hover {{ border-color: {c.primary}; background: {c.selected}; }}
+QCheckBox::indicator:unchecked:disabled {{ border: 1px solid {c.line}; background: {c.header}; }}
+QCheckBox:checked:enabled {{ color: {c.primary_hover}; font-weight: bold; }}
+QCheckBox:hover {{ color: {c.primary}; }}
+QCheckBox:pressed {{ color: {c.focus}; }}
+QCheckBox:focus {{ color: {c.primary_down}; text-decoration: underline; }}
 
 QTableWidget, QListWidget {{
-    background: {PAPER}; alternate-background-color: {STRIPE}; border: 1px solid {LINE};
-    border-radius: {PANEL_RADIUS}px; selection-background-color: {SELECTED}; selection-color: {INK};
+    background: {c.paper}; alternate-background-color: {c.stripe}; border: 1px solid {c.line};
+    border-radius: {PANEL_RADIUS}px; selection-background-color: {c.selected};
 }}
-QTableWidget:focus, QListWidget:focus {{ border-color: {BLUE}; }}
+QListWidget {{ selection-color: {c.ink}; }}
+QTableWidget:focus, QListWidget:focus {{ border-color: {c.primary}; }}
 QTableWidget {{ font-size: {CELL_TEXT}px; border-top-left-radius: 0; border-top-right-radius: 0; }}
 /* Qt가 말줄임 폭을 계산할 때도 그릴 때와 같은 글꼴을 쓰게 한다. */
-QHeaderView {{ background: {HEADER}; font-weight: bold; font-size: {HEADER_TEXT}px; }}
+QHeaderView {{ background: {c.header}; font-weight: bold; font-size: {HEADER_TEXT}px; }}
 QHeaderView::section {{
-    background: {HEADER}; color: {SECONDARY};
-    padding: 6px 0; border: none; border-bottom: 1px solid {LINE};
+    background: {c.header}; color: {c.secondary};
+    padding: 6px 0; border: none; border-bottom: 1px solid {c.line};
 }}
-QTableWidget::item {{ padding: 0 5px; border: none; border-bottom: 1px solid {HEADER}; }}
-QListWidget::item {{ color: {SECONDARY}; padding: 3px 6px; border-bottom: 1px solid {HEADER}; }}
+QTableWidget::item {{ padding: 0 5px; border: none; border-bottom: 1px solid {c.header}; }}
+QListWidget::item {{ color: {c.secondary}; padding: 3px 6px; border-bottom: 1px solid {c.header}; }}
 QTableWidget::item:selected, QListWidget::item:selected {{
-    background: {SELECTED}; color: {INK};
-    border-top: 2px solid {SELECT_EDGE}; border-bottom: 2px solid {SELECT_EDGE};
+    background: {c.selected};
+    border-top: 2px solid {c.select_edge}; border-bottom: 2px solid {c.select_edge};
 }}
 QTableWidget QPushButton {{ font-size: {ACTION_TEXT}px; padding: 6px; }}
 QTableWidget QPushButton:hover {{ padding: 5px; }}
 QTableWidget QPushButton:pressed {{ padding: 6px 5px 4px; }}
 
-QScrollBar {{ background: {CANVAS}; border: none; }}
+QScrollBar {{ background: {c.canvas}; border: none; }}
 QScrollBar:vertical {{ width: 12px; }}
 QScrollBar:horizontal {{ height: 12px; }}
-QScrollBar::handle {{ background: {EDGE}; border-radius: 4px; margin: 2px; }}
+QScrollBar::handle {{ background: {c.edge}; border-radius: 4px; margin: 2px; }}
 QScrollBar::handle:vertical {{ min-height: 28px; }}
 QScrollBar::handle:horizontal {{ min-width: 28px; }}
-QScrollBar::handle:hover {{ background: {MUTED}; }}
-QScrollBar::handle:pressed {{ background: {SECONDARY}; }}
+QScrollBar::handle:hover {{ background: {c.muted}; }}
+QScrollBar::handle:pressed {{ background: {c.secondary}; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 """

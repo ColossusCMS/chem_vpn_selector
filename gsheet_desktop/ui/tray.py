@@ -5,10 +5,13 @@ from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPen, QPixma
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 from gsheet_desktop import APP_TITLE
-from gsheet_desktop.ui.theme import BLUE, BLUE_DOWN, PAPER
 
 
 ICON_SIZES = (16, 20, 24, 32, 48, 64, 256)
+# 배포 파일과 트레이에서 같은 앱을 알아볼 수 있도록 화면 테마와 색을 공유하지 않는다.
+GRADIENT_START, GRADIENT_END = "#227EFA", "#1338A2"
+BLUE, BLUE_DOWN, PAPER = "#245BD6", "#113D9D", "#FFFFFF"
+NODE, ALERT_DOT = "#62F0D3", "#EB303F"
 
 
 def draw_icon(size: int, pending: bool = False) -> QPixmap:
@@ -20,8 +23,8 @@ def draw_icon(size: int, pending: bool = False) -> QPixmap:
         painter.scale(size / 64, size / 64)
         painter.setPen(Qt.NoPen)
         background = QLinearGradient(14, 2, 46, 62)
-        background.setColorAt(0, QColor("#227EFA"))
-        background.setColorAt(1, QColor("#1338A2"))
+        background.setColorAt(0, QColor(GRADIENT_START))
+        background.setColorAt(1, QColor(GRADIENT_END))
         painter.setBrush(background)
         painter.drawEllipse(QRectF(1, 1, 62, 62))
 
@@ -46,12 +49,12 @@ def draw_icon(size: int, pending: bool = False) -> QPixmap:
                 box(BLUE_DOWN, 18, y + 2.5, 5, 5, 2.5)
                 box(BLUE, 35, y + 3.5, 10, 3, 1.5)
         for x in (18, 46):
-            box("#62F0D3", x - 5, 41, 10, 10, 5)
+            box(NODE, x - 5, 41, 10, 10, 5)
 
         if pending:
             # 흰 경계를 최소 한 픽셀 남겨 빨간 점이 작은 크기에서도 보이게 한다.
             painter.setPen(QPen(QColor(PAPER), max(2, 64 / size)))
-            painter.setBrush(QColor("#EB303F"))
+            painter.setBrush(QColor(ALERT_DOT))
             painter.drawEllipse(QRectF(41, 1, 22, 22))
     return image
 
