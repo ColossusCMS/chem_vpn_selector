@@ -1,11 +1,12 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+from gsheet_desktop.alerts import TIME_FORMAT, Alert, parse_alerts, parse_time
+
 
 STATUS_IN_USE = "사용 중"
 STATUS_FREE = "사용 가능"
 KST = timezone(timedelta(hours=9))
-START_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,7 @@ class Snapshot:
     servers: tuple[Server, ...]
     my_name: str
     fetched_at: datetime
+    alerts: tuple[Alert, ...] = ()
 
 
 def parse_board(rows: list[list[str]]) -> tuple[Server, ...]:
@@ -77,21 +79,11 @@ def now_kst() -> datetime:
 
 
 def started_text(now: datetime) -> str:
-    return now.strftime(START_FORMAT)
-
-
-def _start_time(started: str) -> datetime | None:
-    # strptime은 한 자리 월·일도 허용하므로 고정 자릿수인지 먼저 확인한다.
-    if len(started) != 19:
-        return None
-    try:
-        return datetime.strptime(started, START_FORMAT)
-    except ValueError:
-        return None
+    return now.strftime(TIME_FORMAT)
 
 
 def elapsed_seconds(started: str, now: datetime) -> int | None:
-    start = _start_time(started)
+    start = parse_time(started)
     if start is None or start > now:
         return None
     return int((now - start).total_seconds())
@@ -111,10 +103,11 @@ def elapsed_text(started: str, now: datetime) -> str | None:
 
 
 def started_clock(started: str) -> str | None:
-    start = _start_time(started)
+    start = parse_time(started)
     return start.strftime("%H:%M") if start else None
 
 
 def build_snapshot(board_rows: list[list[str]], roster_rows: list[list[str]],
-                   email: str, now: datetime) -> Snapshot:
-    return Snapshot(parse_board(board_rows), resolve_name(email, parse_roster(roster_rows)), now)
+                   email: str, now: datetime, alert_rows=()) -> Snapshot:
+    return Snapshot(parse_board(board_rows), resolve_name(email, parse_roster(roster_rows)),
+                    now, parse_alerts(alert_rows))

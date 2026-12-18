@@ -12,7 +12,9 @@ from PySide6.QtWidgets import QApplication
 
 from gsheet_desktop.actions import (
     ActionError, ActionRunner, action_message, finish_use, set_reason, start_use,
+    append_alert, request_check, respond_check,
 )
+from gsheet_desktop.alerts import Alert
 from gsheet_desktop.board import Server
 from gsheet_desktop.sheets import SheetsError
 
@@ -28,6 +30,7 @@ S = (Server(2, "DEV-01", "사용 가능", "-", "-", ""),
      Server(4, "DEV-03", "사용 중", "김철수", "2026-12-17 13:05:00", ""),
      Server(5, "DUP", "사용 가능", "-", "-", ""), Server(6, "DUP", "사용 가능", "-", "-", ""))
 NOW = datetime(2026, 12, 17, 14, 32, 10)
+REQ = Alert("2026-12-17 14:30:00", "확인요청", "DEV-03", "홍길동", "김철수", "-", "aaaa1111", "-")
 
 class FakeSheet:
     def __init__(self, servers, after_write=None):
@@ -87,6 +90,9 @@ class MessageTest(unittest.TestCase):
     def test_messages(self):
         cases = [
             (ActionError("changed"), "그사이 상태가 바뀌었습니다. 현황을 다시 읽습니다."),
+            (ActionError("append_failed"), "알림을 기록하지 못했습니다. 잠시 뒤 다시 시도해 주세요."),
+            (ActionError("waiting"), "이미 보낸 확인 요청의 응답을 기다리는 중입니다."),
+            (ActionError("answered"), "이미 응답한 확인 요청입니다."),
             (ActionError("taken"), "다른 사람이 먼저 사용을 시작했습니다."),
             (ActionError("duplicate"), "같은 이름의 서버가 시트에 두 줄 이상 있어 바꿀 수 없습니다. 시트를 확인해 주세요."),
             (ActionError("not_found"), "시트에서 이 서버를 찾을 수 없습니다."),
@@ -128,3 +134,71 @@ class RunnerTest(unittest.TestCase):          # setUpClass에서 QApplication �
         r.cancel(); self.assertFalse(r.is_busy())
         release.set(); QTest.qWait(200)
         self.assertEqual(self.events, [("busy", True), ("busy", False)])
+
+    def test_enqueue_runs_after_current(self):
+        r = self.make(); release = threading.Event(); order = []
+        r.run(lambda: (release.wait(2), order.append("첫째")), "첫째 끝")
+        r.enqueue(lambda: order.append("둘째"), "둘째 끝")
+        self.assertTrue(r.is_busy()); release.set()
+        self.assertTrue(wait_for(lambda: self.events[-1:] == [("busy", False)]))
+        self.assertEqual(order, ["첫째", "둘째"])
+        self.assertEqual(self.events, [("busy", True), ("done", "첫째 끝"), ("done", "둘째 끝"), ("busy", False)])
+
+
+class FakeAlerts:
+    def __init__(self, alerts=(), lose=0):
+        self.alerts, self.lose, self.appended = list(alerts), lose, []
+    def read(self): return tuple(self.alerts)
+    def append(self, row):
+        self.appended.append(row)
+        if self.lose > 0: self.lose -= 1
+        else: self.alerts.append(Alert(*row))
+
+ROW = ["2026-12-17 14:32:10", "확인요청", "DEV-02", "김철수", "홍길동", "-", "zzzz9999", "-"]
+
+class AppendAlertTest(unittest.TestCase):
+    def test_ok(self):
+        log, sleeps = FakeAlerts(), []
+        append_alert(log.read, log.append, ROW, sleep=sleeps.append)
+        self.assertEqual((log.appended, sleeps), ([ROW], [1]))
+    def test_retries_when_missing(self):
+        log = FakeAlerts(lose=2); append_alert(log.read, log.append, ROW, sleep=lambda s: None)
+        self.assertEqual(log.appended, [ROW, ROW, ROW])
+    def test_gives_up_after_three(self):
+        log = FakeAlerts(lose=9)
+        with self.assertRaises(ActionError) as cm: append_alert(log.read, log.append, ROW, sleep=lambda s: None)
+        self.assertEqual((cm.exception.kind, len(log.appended)), ("append_failed", 3))
+
+class RequestCheckTest(unittest.TestCase):
+    def call(self, sheet, log, name):
+        request_check(sheet.read, log.read, log.append, name, "김철수", NOW, "zzzz9999", sleep=lambda s: None)
+    def test_ok(self):
+        sheet, log = FakeSheet(S), FakeAlerts(); self.call(sheet, log, "DEV-02")
+        self.assertEqual((log.appended, sheet.writes), ([ROW], []))
+    def test_not_someone_elses(self):
+        for name in ("DEV-01", "DEV-03"):                     # 사용 가능 / 내 것
+            sheet, log = FakeSheet(S), FakeAlerts()
+            with self.assertRaises(ActionError) as cm: self.call(sheet, log, name)
+            self.assertEqual((cm.exception.kind, log.appended), ("changed", []), name)
+    def test_already_waiting(self):
+        waiting = Alert("2026-12-17 14:30:00", "확인요청", "DEV-02", "김철수", "홍길동", "-", "aaaa1111", "-")
+        sheet, log = FakeSheet(S), FakeAlerts([waiting])
+        with self.assertRaises(ActionError) as cm: self.call(sheet, log, "DEV-02")
+        self.assertEqual((cm.exception.kind, log.appended), ("waiting", []))
+
+class RespondCheckTest(unittest.TestCase):
+    def call(self, sheet, log, reply):
+        respond_check(sheet.read, sheet.write, log.read, log.append, REQ, "김철수", reply, NOW, "zzzz9999", sleep=lambda s: None)
+    def test_still_using(self):
+        sheet, log = FakeSheet(S), FakeAlerts([REQ]); self.call(sheet, log, "계속 사용 중")
+        self.assertEqual(sheet.writes, [])
+        self.assertEqual(log.appended, [["2026-12-17 14:32:10", "확인응답", "DEV-03", "김철수", "홍길동", "계속 사용 중", "zzzz9999", "aaaa1111"]])
+    def test_done_finishes_first(self):
+        sheet, log = FakeSheet(S), FakeAlerts([REQ]); self.call(sheet, log, "사용 종료")
+        self.assertEqual(sheet.writes, [("B4:E4", [["사용 가능", "-", "-", ""]], "USER_ENTERED")])
+        self.assertEqual(log.appended[0][5:], ["사용 종료", "zzzz9999", "aaaa1111"])
+    def test_already_answered(self):
+        reply = Alert("2026-12-17 14:31:00", "확인응답", "DEV-03", "김철수", "홍길동", "계속 사용 중", "cccc3333", "aaaa1111")
+        sheet, log = FakeSheet(S), FakeAlerts([REQ, reply])
+        with self.assertRaises(ActionError) as cm: self.call(sheet, log, "사용 종료")
+        self.assertEqual((cm.exception.kind, sheet.writes, log.appended), ("answered", [], []))

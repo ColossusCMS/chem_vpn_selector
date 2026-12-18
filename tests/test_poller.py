@@ -10,6 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from gsheet_desktop.alerts import Alert
 from gsheet_desktop.auth import AuthError
 from gsheet_desktop.board import Server, Snapshot
 from gsheet_desktop.config import Config
@@ -53,16 +54,19 @@ class ErrorMessageTest(unittest.TestCase):
             self.assertEqual(error_message(error), message, repr(error))
 
 class FetchSnapshotTest(unittest.TestCase):
-    def test_one_request_two_ranges(self):
+    def test_one_request_three_ranges(self):
+        row = ["2026-12-17 14:30:00", "확인요청", "DEV-01", "김철수", "홍길동", "-", "aaaa1111", "-"]
         calls = []
         def http_get(url, headers):
             calls.append((url, headers))
             return {"valueRanges": [{"values": [["DEV-01", "사용 중", "홍길동", "2026-12-17 09:10:00"]]},
-                                    {"values": [["hong@example.kr", "홍길동"]]}]}
+                                    {"values": [["hong@example.kr", "홍길동"]]}, {"values": [row]}]}
         now = datetime(2026, 12, 17, 14, 32)
         snap = fetch_snapshot(CFG, "TOKEN", "hong@example.kr", http_get, now)
-        self.assertEqual(snap, Snapshot((Server(2, "DEV-01", "사용 중", "홍길동", "2026-12-17 09:10:00", ""),), "홍길동", now))
-        self.assertEqual(calls, [(batch_get_url("SID", ["'시트1'!A2:E", "'명단'!A2:B"]), {"Authorization": "Bearer TOKEN"})])
+        self.assertEqual(snap, Snapshot((Server(2, "DEV-01", "사용 중", "홍길동", "2026-12-17 09:10:00", ""),),
+                                        "홍길동", now, (Alert(*row),)))
+        self.assertEqual(calls, [(batch_get_url("SID", ["'시트1'!A2:E", "'명단'!A2:B", "'알림'!A2:H"]),
+                                  {"Authorization": "Bearer TOKEN"})])
 
 class PollerTest(unittest.TestCase):       # setUpClass에서 QApplication 준비
     @classmethod

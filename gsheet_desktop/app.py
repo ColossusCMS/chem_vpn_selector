@@ -7,13 +7,19 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from gsheet_desktop.account import Account
-from gsheet_desktop.actions import ActionRunner, finish_use, set_reason, start_use
+from gsheet_desktop.actions import (
+    ActionRunner, finish_use, request_check, respond_check, set_reason, start_use,
+)
+from gsheet_desktop.alerts import REPLY_DONE, new_id, parse_alerts
 from gsheet_desktop.auth import AuthError, post_form, refresh_tokens, run_login_flow
 from gsheet_desktop.board import Snapshot, now_kst, parse_board
+from gsheet_desktop.check_watch import CheckWatch
 from gsheet_desktop.config import ConfigError, config_path, load_config
 from gsheet_desktop.notify import Notifier
 from gsheet_desktop.poller import Poller, fetch_snapshot
-from gsheet_desktop.sheets import a1, batch_get, get_json, put_json, update_values
+from gsheet_desktop.sheets import (
+    a1, append_values, batch_get, get_json, post_json, put_json, update_values,
+)
 from gsheet_desktop.single_instance import SingleInstance
 from gsheet_desktop.token_store import KeyringTokenStore
 from gsheet_desktop.ui.main_window import MainWindow
@@ -70,7 +76,8 @@ def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier) 
     ))
     previous = account.state()
     runner = ActionRunner()
-    watch = UsageWatch()
+    usage_watch = UsageWatch()
+    check_watch = CheckWatch()
     latest: Snapshot | None = None
     session = object()
 
@@ -93,12 +100,21 @@ def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier) 
             update_values(put_json, token(), config.spreadsheet_id,
                           a1(config.board_tab, cells), rows, option)
 
-        return read, write
+        def read_alerts():
+            ranges = [a1(config.alerts_tab, "A2:H")]
+            return parse_alerts(batch_get(get_json, token(), config.spreadsheet_id, ranges)[0])
+
+        def append(row):
+            # 읽을 때는 제목을 건너뛰고, 추가할 때는 제목을 포함한 표의 끝을 찾는다.
+            append_values(post_json, token(), config.spreadsheet_id,
+                          a1(config.alerts_tab, "A:H"), [row])
+
+        return read, write, read_alerts, append
 
     def start(name: str) -> None:
         if latest is None:
             return
-        read, write = action_io()
+        read, write, _, _ = action_io()
         my_name = latest.my_name
         runner.run(lambda: start_use(read, write, name, my_name, now_kst()),
                    f"{name}: 사용을 시작했습니다")
@@ -106,20 +122,49 @@ def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier) 
     def finish(name: str) -> None:
         if latest is None or runner.is_busy():
             return
-        read, write = action_io()
+        read, write, _, _ = action_io()
         my_name = latest.my_name
         # 쓰기 결과보다 주기 조회가 먼저 도착할 수도 있어 완료 의사를 먼저 기록한다.
-        watch.expect_release(name)
+        usage_watch.expect_release(name)
         runner.run(lambda: finish_use(read, write, name, my_name),
-                   f"{name}: 사용을 완료했습니다", on_failure=lambda: watch.cancel_expected(name))
+                   f"{name}: 사용을 완료했습니다", on_failure=lambda: usage_watch.cancel_expected(name))
 
     def save_reason(name: str, reason: str) -> None:
         if latest is None:
             return
-        read, write = action_io()
+        read, write, _, _ = action_io()
         my_name = latest.my_name
         runner.run(lambda: set_reason(read, write, name, my_name, reason),
                    f"{name}: 이유를 저장했습니다")
+
+    def send_check(name: str) -> None:
+        if latest is None:
+            return
+        read, _, read_alerts, append = action_io()
+        my_name = latest.my_name
+        runner.run(lambda: request_check(read, read_alerts, append, name, my_name, now_kst(), new_id()),
+                   f"{name}: 확인 요청을 보냈습니다")
+
+    def answer_check(alert_id: str, choice: str) -> None:
+        request = check_watch.request(alert_id)
+        if request is None or latest is None:
+            return
+        check_watch.answered(alert_id)
+        read, write, read_alerts, append = action_io()
+        my_name = latest.my_name
+        name = request.server
+
+        def respond():
+            respond_check(read, write, read_alerts, append, request, my_name, choice,
+                          now_kst(), new_id())
+
+        # 팝업은 표의 저장 버튼이 잠긴 동안에도 누를 수 있어 응답을 대기열에 넣는다.
+        if choice == REPLY_DONE:
+            usage_watch.expect_release(name)
+            runner.enqueue(respond, f"{name}: 사용을 종료하고 답했습니다",
+                           on_failure=lambda: usage_watch.cancel_expected(name))
+        else:
+            runner.enqueue(respond, f'{name}: "계속 사용 중"이라고 답했습니다')
 
     def action_result(message: str) -> None:
         notifier.info(message)
@@ -130,7 +175,9 @@ def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier) 
         session = object()
         latest = None
         runner.cancel()
-        watch.reset()
+        usage_watch.reset()
+        for alert_id in check_watch.reset():
+            notifier.cancel(alert_id)
 
     def show_state(state: str) -> None:
         nonlocal previous
@@ -154,7 +201,15 @@ def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier) 
         if account.state() == "signed_in":
             latest = snapshot
             window.show_snapshot(snapshot)
-            for message in watch.check(snapshot, now_kst()):
+            now = now_kst()
+            for message in usage_watch.check(snapshot, now):
+                notifier.info(message)
+            events = check_watch.check(snapshot, now)
+            for alert_id in events.cancel:
+                notifier.cancel(alert_id)
+            for request in events.ask:
+                notifier.ask(request)
+            for message in events.info:
                 notifier.info(message)
 
     def show_error(message: str) -> None:
@@ -164,6 +219,10 @@ def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier) 
     window.start_requested.connect(start)
     window.finish_requested.connect(finish)
     window.reason_requested.connect(save_reason)
+    window.check_requested.connect(send_check)
+    notifier.answered.connect(answer_check)
+    # 만료는 시트에 기록하지 않는다. 요청자도 요청 시각에서 5분을 계산한다.
+    notifier.expired.connect(check_watch.answered)
     runner.busy_changed.connect(window.set_busy)
     runner.done.connect(action_result)
     runner.failed.connect(action_result)
@@ -211,8 +270,9 @@ def main() -> int:
     if isinstance(tray, TrayIcon):
         # 아이콘이나 OS 알림을 누르거나 열기를 고르면 메인 창을 앞으로 가져온다.
         tray.open_requested.connect(window.show_and_raise)
-        # 트레이 메뉴에서 종료를 고르면 이벤트 루프를 끝낸다.
-        tray.quit_requested.connect(app.quit)
+        # quit()은 창 닫기를 먼저 시도해 팝업이 떠 있으면 메인 창의 숨기기 동작에
+        # 막힐 수 있다. 명시적인 종료는 이벤트 루프를 끝내고 aboutToQuit에서 정리한다.
+        tray.quit_requested.connect(lambda: app.exit(0))
         # 앱이 끝날 때 OS가 트레이에서 아이콘을 바로 지우게 한다.
         app.aboutToQuit.connect(tray.hide)
         # 창을 처음 숨겼을 때만 트레이에 남는다는 안내를 보낸다.

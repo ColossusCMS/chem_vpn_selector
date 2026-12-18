@@ -40,10 +40,11 @@ def error_message(error: Exception) -> str:
 
 def fetch_snapshot(config: Config, token: str, email: str, http_get: HttpGet,
                    now: datetime) -> Snapshot:
-    # 두 탭 모두 첫 줄은 제목이다. 두 범위를 요청한 순서대로 나누어 계산한다.
-    ranges = [a1(config.board_tab, "A2:E"), a1(config.roster_tab, "A2:B")]
-    board, roster = batch_get(http_get, token, config.spreadsheet_id, ranges)
-    return build_snapshot(board, roster, email, now)
+    # 서버 사용 상태와 확인 요청을 같은 조회 결과로 판단하도록 한 번에 읽는다.
+    ranges = [a1(config.board_tab, "A2:E"), a1(config.roster_tab, "A2:B"),
+              a1(config.alerts_tab, "A2:H")]
+    board, roster, alerts = batch_get(http_get, token, config.spreadsheet_id, ranges)
+    return build_snapshot(board, roster, email, now, alerts)
 
 
 class Poller(QObject):

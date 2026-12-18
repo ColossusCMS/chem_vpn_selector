@@ -9,6 +9,7 @@ from urllib.request import Request, urlopen
 API_URL = "https://sheets.googleapis.com/v4/spreadsheets"
 HttpGet = Callable[[str, dict[str, str]], dict]
 HttpPut = Callable[[str, dict[str, str], dict], dict]
+HttpPost = Callable[[str, dict[str, str], dict], dict]
 
 
 class SheetsError(Exception):
@@ -76,6 +77,19 @@ def update_values(http_put: HttpPut, token: str, spreadsheet_id: str, range_a1: 
     http_put(url, {"Authorization": f"Bearer {token}"}, {"values": rows})
 
 
+def values_append_url(spreadsheet_id: str, range_a1: str) -> str:
+    # 새 줄의 번호를 직접 고르면 다른 사람의 기록과 겹칠 수 있다. append로
+    # 표 끝에 줄을 삽입하고 시각과 ID가 날짜나 숫자로 변환되지 않게 한다.
+    path = f"{quote(spreadsheet_id, safe='')}/values/{quote(range_a1, safe='')}:append"
+    return f"{API_URL}/{path}?valueInputOption=RAW&insertDataOption=INSERT_ROWS"
+
+
+def append_values(http_post: HttpPost, token: str, spreadsheet_id: str, range_a1: str,
+                  rows: list[list[str]]) -> None:
+    url = values_append_url(spreadsheet_id, range_a1)
+    http_post(url, {"Authorization": f"Bearer {token}"}, {"values": rows})
+
+
 def _http_error(error: HTTPError, url: str, headers: dict[str, str]) -> SheetsError:
     kinds = {400: "bad_range", 401: "auth", 403: "forbidden", 404: "not_found", 429: "rate_limited"}
     kind = kinds.get(error.code, "other")
@@ -105,7 +119,15 @@ def get_json(url: str, headers: dict[str, str]) -> dict:
 
 
 def put_json(url: str, headers: dict[str, str], body: dict) -> dict:
-    request = Request(url, data=json.dumps(body).encode("utf-8"), method="PUT")
+    return _send_json("PUT", url, headers, body)
+
+
+def post_json(url: str, headers: dict[str, str], body: dict) -> dict:
+    return _send_json("POST", url, headers, body)
+
+
+def _send_json(method: str, url: str, headers: dict[str, str], body: dict) -> dict:
+    request = Request(url, data=json.dumps(body).encode("utf-8"), method=method)
     request.add_header("Content-Type", "application/json")
     return _request_json(request, headers)
 

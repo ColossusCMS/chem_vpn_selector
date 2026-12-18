@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from gsheet_desktop.alerts import waiting_servers
 from gsheet_desktop.board import (
     STATUS_FREE, STATUS_IN_USE, Server, Snapshot, elapsed_text, is_mine,
     my_servers, started_clock,
@@ -107,6 +108,7 @@ class MainWindow(QMainWindow):
     hidden_to_tray = Signal()
     refresh_requested = Signal()
     start_requested = Signal(str)
+    check_requested = Signal(str)
     finish_requested = Signal(str)
     reason_requested = Signal(str, str)
     login_requested = Signal()
@@ -232,6 +234,7 @@ class MainWindow(QMainWindow):
 
     def _show_rows(self, snapshot: Snapshot) -> None:
         table = self.server_table
+        waiting = waiting_servers(snapshot.alerts, snapshot.my_name, self._clock())
         # 줄이 추가되거나 순서가 달라져도 같은 서버를 계속 선택한다.
         selected = table.selectionModel().selectedRows()
         name = selected[0].data() if selected else None
@@ -253,7 +256,7 @@ class MainWindow(QMainWindow):
                 elif column == 1 and text == STATUS_IN_USE:
                     item.setForeground(self._busy_color)
                 table.setItem(row, column, item)
-            self._show_action(row, server, snapshot.my_name)
+            self._show_action(row, server, snapshot.my_name, server.name in waiting)
             if server.name == name:
                 table.selectRow(row)
                 name = None
@@ -264,7 +267,7 @@ class MainWindow(QMainWindow):
     def action_button(self, row: int) -> QPushButton | None:
         return self.server_table.cellWidget(row, 5)
 
-    def _show_action(self, row: int, server: Server, my_name: str) -> None:
+    def _show_action(self, row: int, server: Server, my_name: str, waiting: bool) -> None:
         # setCellWidget은 표 한 칸에 실제 버튼을 넣는다. 줄이 이동해도 올바른
         # 서버를 요청하도록 버튼에 줄 번호 대신 서버 이름을 연결한다.
         old = self.action_button(row)
@@ -272,6 +275,9 @@ class MainWindow(QMainWindow):
             label, signal = "사용 시작", self.start_requested
         elif is_mine(server, my_name):
             label, signal = "사용 완료", self.finish_requested
+        elif server.status == STATUS_IN_USE and server.user not in ("", "-"):
+            label = "응답 대기 중" if waiting else "확인 요청"
+            signal = self.check_requested
         else:
             if old is not None:
                 self.server_table.removeCellWidget(row, 5)
@@ -279,19 +285,33 @@ class MainWindow(QMainWindow):
         if old is not None and old.text() == label and old.property("serverName") == server.name:
             return
         button = QPushButton(label)
+        # 포커스를 가진 버튼이 작업 시작과 함께 비활성화되면 Qt가 다음 줄로
+        # 포커스와 선택을 옮긴다. 표 안의 버튼은 포커스를 받지 않게 한다.
+        button.setFocusPolicy(Qt.NoFocus)
         # 선택한 줄의 강조색이 비쳐 버튼 글자가 흐려지지 않도록 배경을 채운다.
         button.setAutoFillBackground(True)
         button.setProperty("serverName", server.name)
-        button.setEnabled(not self._busy)
+        # 쓰기가 끝나도 응답을 기다리는 버튼은 다음 조회에서 답이나 만료를 볼 때까지 막는다.
+        button.setProperty("waiting", label == "응답 대기 중")
+        button.setEnabled(not self._busy and not button.property("waiting"))
+        button.clicked.connect(self._select_action_row)
         button.clicked.connect(lambda checked=False, name=server.name: signal.emit(name))
         self.server_table.setCellWidget(row, 5, button)
+
+    @Slot()
+    def _select_action_row(self) -> None:
+        # 조회로 순서가 바뀔 수 있어 클릭한 버튼의 현재 위치로 줄을 찾는다.
+        button = self.sender()
+        row = self.server_table.rowAt(button.geometry().center().y())
+        if row >= 0:
+            self.server_table.selectRow(row)
 
     def set_busy(self, busy: bool) -> None:
         self._busy = busy
         for row in range(self.server_table.rowCount()):
             button = self.action_button(row)
             if button is not None:
-                button.setEnabled(not busy)
+                button.setEnabled(not busy and not button.property("waiting"))
         for card in self._cards:
             card.set_busy(busy)
 

@@ -7,10 +7,14 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from gsheet_desktop.sheets import (
     API_URL, SheetsError, a1, batch_get, batch_get_url, get_json, parse_batch,
     put_json, update_values, values_update_url,
+    append_values, post_json, values_append_url,
 )
 
 
 class _Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.do_PUT()
+
     def do_PUT(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.last = (self.command, self.headers["Content-Type"], body)
@@ -96,6 +100,10 @@ class GetJsonTest(unittest.TestCase):
         with self.assertRaises(SheetsError) as cm: get_json(self.url("/200"), {})
         self.assertEqual(cm.exception.kind, "network")
 
+    def test_post_sends_json_body(self):
+        self.assertEqual(post_json(self.url("/200"), {}, {"values": [["가"]]}), {"ok": True})
+        self.assertEqual(self.server.last, ("POST", "application/json", {"values": [["가"]]}))
+
     def test_put_sends_json_body(self):
         self.assertEqual(put_json(self.url("/200"), {}, {"values": [["가"]]}), {"ok": True})
         self.assertEqual(self.server.last, ("PUT", "application/json", {"values": [["가"]]}))
@@ -107,6 +115,18 @@ class GetJsonTest(unittest.TestCase):
 
 
 class UpdateTest(unittest.TestCase):
+    def test_append_url(self):
+        parts = urllib.parse.urlsplit(values_append_url("SID", "'알림'!A:H"))
+        self.assertEqual(urllib.parse.unquote(parts.path), "/v4/spreadsheets/SID/values/'알림'!A:H:append")
+        self.assertTrue(parts.path.endswith(":append"))
+        self.assertEqual(urllib.parse.parse_qsl(parts.query), [("valueInputOption", "RAW"), ("insertDataOption", "INSERT_ROWS")])
+    def test_append_values_sends_rows(self):
+        calls = []
+        def http_post(url, headers, body):
+            calls.append((url, headers, body)); return {}
+        self.assertIsNone(append_values(http_post, "TOKEN", "SID", "'알림'!A:H", [["a", "b"]]))
+        self.assertEqual(calls, [(values_append_url("SID", "'알림'!A:H"), {"Authorization": "Bearer TOKEN"}, {"values": [["a", "b"]]})])
+
     def test_url(self):
         parts = urllib.parse.urlsplit(values_update_url("SID", "'시트1'!B3:D3", "USER_ENTERED"))
         self.assertEqual(urllib.parse.unquote(parts.path), "/v4/spreadsheets/SID/values/'시트1'!B3:D3")

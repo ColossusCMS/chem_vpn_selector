@@ -1,6 +1,7 @@
 import unittest
 from datetime import datetime
 
+from gsheet_desktop.alerts import Alert
 from gsheet_desktop.board import (
     Server, build_snapshot, elapsed_text, is_mine, my_servers, parse_board,
     parse_roster, resolve_name, started_clock,
@@ -38,6 +39,12 @@ class RosterTest(unittest.TestCase):
         self.assertEqual(resolve_name("park.y@example.kr", {}), "park.y")
 
 class MineTest(unittest.TestCase):
+    def test_snapshot_carries_alerts(self):
+        row = ["2026-12-17 14:30:00", "확인요청", "DEV-02", "김철수", "홍길동", "-", "aaaa1111", "-"]
+        snap = build_snapshot(ROWS, [], "kim@example.kr", datetime(2026, 12, 17, 14, 32), [row])
+        self.assertEqual(snap.alerts, (Alert(*row),))
+        self.assertEqual(build_snapshot(ROWS, [], "kim@example.kr", datetime(2026, 12, 17, 14, 32)).alerts, ())
+
     def test_is_mine(self):
         s = parse_board(ROWS)
         self.assertEqual([is_mine(x, "홍길동") for x in s], [False, True, False, False])

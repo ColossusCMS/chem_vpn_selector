@@ -1,10 +1,14 @@
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from datetime import datetime
 
 from PySide6.QtCore import QObject, Signal, Slot
 
+from gsheet_desktop.alerts import (
+    KIND_CHECK, KIND_CHECK_REPLY, REPLY_DONE, Alert, alert_row, reply_to, waiting_servers,
+)
 from gsheet_desktop.board import STATUS_FREE, STATUS_IN_USE, Server, find_rows, is_mine, started_text
 from gsheet_desktop.poller import error_message
 from gsheet_desktop.sheets import SheetsError
@@ -12,6 +16,8 @@ from gsheet_desktop.sheets import SheetsError
 
 Read = Callable[[], tuple[Server, ...]]
 Write = Callable[[str, list[list[str]], str], None]
+ReadAlerts = Callable[[], tuple[Alert, ...]]
+Append = Callable[[list[str]], None]
 
 
 class ActionError(Exception):
@@ -63,6 +69,45 @@ def set_reason(read: Read, write: Write, name: str, my_name: str, reason: str) -
     write(f"E{row}", [[reason.strip()[:200]]], "RAW")
 
 
+def append_alert(read_alerts: ReadAlerts, append: Append, row: list[str],
+                 sleep: Callable[[float], None] = time.sleep) -> None:
+    # 여러 사람이 동시에 추가할 수 있어 성공 응답 뒤에도 내 줄이 남았는지 확인한다.
+    # 재시도 때도 같은 ID를 써야 뒤늦게 두 줄이 보이더라도 한 번만 알린다.
+    for _ in range(3):
+        append(row)
+        sleep(1)
+        if any(alert.id == row[6] for alert in read_alerts()):
+            return
+    raise ActionError("append_failed")
+
+
+def request_check(read: Read, read_alerts: ReadAlerts, append: Append, name: str, my_name: str,
+                  now: datetime, alert_id: str, sleep=time.sleep) -> None:
+    # 표를 본 뒤 사용자가 바뀌었을 수 있어 지금 시트에 있는 이름을 받는 사람으로 쓴다.
+    rows = find_rows(read(), name)
+    if len(rows) != 1:
+        raise ActionError("changed")
+    server = rows[0]
+    if server.status != STATUS_IN_USE or is_mine(server, my_name) or server.user in ("", "-"):
+        raise ActionError("changed")
+    if name in waiting_servers(read_alerts(), my_name, now):
+        raise ActionError("waiting")
+    row = alert_row(now, KIND_CHECK, name, my_name, alert_id, receiver=server.user)
+    append_alert(read_alerts, append, row, sleep)
+
+
+def respond_check(read: Read, write: Write, read_alerts: ReadAlerts, append: Append, request: Alert,
+                  my_name: str, reply: str, now: datetime, alert_id: str, sleep=time.sleep) -> None:
+    # 다른 PC에서 먼저 답했다면 사용 상태도 바꾸지 않는다.
+    if reply_to(read_alerts(), request.id) is not None:
+        raise ActionError("answered")
+    if reply == REPLY_DONE:
+        finish_use(read, write, request.server, my_name)
+    row = alert_row(now, KIND_CHECK_REPLY, request.server, my_name, alert_id,
+                    receiver=request.sender, content=reply, ref=request.id)
+    append_alert(read_alerts, append, row, sleep)
+
+
 def action_message(error: Exception) -> str:
     if isinstance(error, ActionError):
         messages = {
@@ -70,6 +115,9 @@ def action_message(error: Exception) -> str:
             "taken": "다른 사람이 먼저 사용을 시작했습니다.",
             "duplicate": "같은 이름의 서버가 시트에 두 줄 이상 있어 바꿀 수 없습니다. 시트를 확인해 주세요.",
             "not_found": "시트에서 이 서버를 찾을 수 없습니다.",
+            "append_failed": "알림을 기록하지 못했습니다. 잠시 뒤 다시 시도해 주세요.",
+            "waiting": "이미 보낸 확인 요청의 응답을 기다리는 중입니다.",
+            "answered": "이미 응답한 확인 요청입니다.",
         }
         if error.kind in messages:
             return messages[error.kind]
@@ -89,6 +137,7 @@ class ActionRunner(QObject):
         self._worker: threading.Thread | None = None
         self._active: threading.Event | None = None
         self._on_failure: Callable[[], None] | None = None
+        self._queue = deque()
         self._lock = threading.Lock()
         self._completed.connect(self._finish)
 
@@ -99,10 +148,24 @@ class ActionRunner(QObject):
             on_failure: Callable[[], None] | None = None) -> bool:
         if self.is_busy():
             return False
+        self._start(job, success_text, on_failure)
+        return True
+
+    def enqueue(self, job: Callable[[], None], success_text: str,
+                on_failure: Callable[[], None] | None = None) -> None:
+        # 팝업은 답을 누르면 닫힌다. 다른 쓰기를 기다리는 동안에도 답을 보관한다.
+        if self.is_busy():
+            self._queue.append((job, success_text, on_failure))
+        else:
+            self.run(job, success_text, on_failure)
+
+    def _start(self, job, success_text, on_failure) -> None:
+        was_busy = self.is_busy()
         cancel = threading.Event()
         self._active = cancel
         self._on_failure = on_failure
-        self.busy_changed.emit(True)
+        if not was_busy:
+            self.busy_changed.emit(True)
 
         def work():
             # 로그아웃 직후 다시 로그인해도 이전 통신과 새 쓰기가 겹치지 않게 한다.
@@ -122,7 +185,6 @@ class ActionRunner(QObject):
 
         self._worker = threading.Thread(target=work, daemon=True)
         self._worker.start()
-        return True
 
     @Slot(object, bool, str)
     def _finish(self, cancel: threading.Event, success: bool, message: str) -> None:
@@ -135,7 +197,13 @@ class ActionRunner(QObject):
             if self._on_failure is not None:
                 self._on_failure()
             self.failed.emit(message)
-        self._release()
+        # 결과를 처리하는 동안 취소되었으면 다음 계정의 작업에 손대지 않는다.
+        if cancel is not self._active:
+            return
+        if self._queue:
+            self._start(*self._queue.popleft())
+        else:
+            self._release()
 
     def _release(self) -> None:
         self._active = None
@@ -143,6 +211,7 @@ class ActionRunner(QObject):
         self.busy_changed.emit(False)
 
     def cancel(self) -> None:
+        self._queue.clear()
         if self._active is not None:
             self._active.set()
             self._release()

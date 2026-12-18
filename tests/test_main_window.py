@@ -6,8 +6,10 @@ from datetime import datetime
 # 테스트 중에는 실제 화면에 창이 뜨지 않도록 Qt를 불러오기 전에 설정한다.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QAbstractItemView, QApplication
 
+from gsheet_desktop.alerts import Alert
 from gsheet_desktop.board import Server, Snapshot
 
 from gsheet_desktop.ui.main_window import MainWindow
@@ -195,10 +197,26 @@ class MainWindowTest(unittest.TestCase):
         window.refresh_elapsed()       # 30초 타이머가 부르는 메서드
         self.assertEqual(window.my_card_texts()[0][1], "13:05부터 2시간 0분째")
 
+    def test_table_buttons_do_not_take_focus(self):
+        window = self.signed_in(); window.show_snapshot(SNAP)
+        policies = {window.action_button(r).focusPolicy() for r in range(4)}
+        self.assertEqual(policies, {Qt.FocusPolicy.NoFocus})
+
+    def test_clicking_button_selects_its_row_and_keeps_it(self):
+        window = self.signed_in(); window.show_snapshot(SNAP); window.show()
+        window.server_table.selectRow(3)
+        window.action_button(1).click()
+        self.assertEqual(window.server_table.currentRow(), 1)
+        window.set_busy(True); QApplication.processEvents()
+        window.show_snapshot(Snapshot(SNAP.servers, "김철수", NOW))
+        window.set_busy(False); QApplication.processEvents()
+        self.assertEqual(window.server_table.currentRow(), 1)
+        self.assertEqual([i.row() for i in window.server_table.selectionModel().selectedRows()], [1])
+
     def test_action_buttons_by_state(self):
         window = self.signed_in(); window.show_snapshot(SNAP)
         texts = [b.text() if (b := window.action_button(r)) else None for r in range(4)]
-        self.assertEqual(texts, ["사용 시작", None, "사용 완료", "사용 완료"])
+        self.assertEqual(texts, ["사용 시작", "확인 요청", "사용 완료", "사용 완료"])
 
     def test_table_buttons_emit_server_name(self):
         window = self.signed_in(); window.show_snapshot(SNAP); started, finished = [], []
@@ -210,7 +228,7 @@ class MainWindowTest(unittest.TestCase):
         window = self.signed_in(); window.show_snapshot(SNAP)
         taken = Server(2, "DEV-01", "사용 중", "홍길동", "2026-12-17 14:30:00", "")
         window.show_snapshot(Snapshot((taken,) + SNAP.servers[1:], "김철수", NOW))
-        self.assertIsNone(window.action_button(0))
+        self.assertEqual(window.action_button(0).text(), "확인 요청")
 
     def test_card_finish_emits(self):
         window = self.signed_in(); window.show_snapshot(SNAP); finished = []
@@ -253,6 +271,28 @@ class MainWindowTest(unittest.TestCase):
         window.set_busy(False)
         self.assertTrue(window.action_button(0).isEnabled())
         self.assertTrue(card.save_button.isEnabled())
+
+
+    def test_check_button_emits(self):
+        window = self.signed_in(); window.show_snapshot(SNAP); got = []
+        window.check_requested.connect(got.append)
+        window.action_button(1).click()
+        self.assertEqual(got, ["DEV-02"])
+
+    def test_check_button_waits_for_reply(self):
+        window = self.signed_in()
+        mine = Alert("2026-12-17 14:30:00", "확인요청", "DEV-02", "김철수", "홍길동", "-", "aaaa1111", "-")
+        window.show_snapshot(dataclasses.replace(SNAP, alerts=(mine,)))
+        self.assertEqual((window.action_button(1).text(), window.action_button(1).isEnabled()), ("응답 대기 중", False))
+        answered = Alert("2026-12-17 14:31:00", "확인응답", "DEV-02", "홍길동", "김철수", "계속 사용 중", "cccc3333", "aaaa1111")
+        window.show_snapshot(dataclasses.replace(SNAP, alerts=(mine, answered)))
+        self.assertEqual((window.action_button(1).text(), window.action_button(1).isEnabled()), ("확인 요청", True))
+
+    def test_no_check_button_without_user(self):
+        window = self.signed_in()
+        odd = (Server(2, "A", "사용 중", "-", "-", ""), Server(3, "B", "사용 중", "", "", ""), Server(4, "C", "점검 중", "홍길동", "", ""))
+        window.show_snapshot(Snapshot(odd, "김철수", NOW))
+        self.assertEqual([window.action_button(r) for r in range(3)], [None, None, None])
 
 
 if __name__ == "__main__":
