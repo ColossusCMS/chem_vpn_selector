@@ -170,7 +170,8 @@ def action_message(error: Exception) -> str:
         if error.kind in messages:
             return messages[error.kind]
     if isinstance(error, SheetsError) and error.kind == "forbidden":
-        return "이 시트를 고칠 권한이 없습니다. 시트 공유 설정(편집자)을 확인해 주세요."
+        message = "이 시트를 고칠 권한이 없습니다. 시트 공유 설정(편집자)을 확인해 주세요."
+        return f"{message} ({error.detail})" if error.detail else message
     return error_message(error)
 
 

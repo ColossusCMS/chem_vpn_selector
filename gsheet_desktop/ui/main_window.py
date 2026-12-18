@@ -109,6 +109,7 @@ class _ServerCard(QFrame):
 class MainWindow(QMainWindow):
     hidden_to_tray = Signal()
     refresh_requested = Signal()
+    settings_requested = Signal()
     start_requested = Signal(str)
     check_requested = Signal(str)
     reserve_requested = Signal(str)
@@ -160,12 +161,14 @@ class MainWindow(QMainWindow):
         self.last_fetch_label = QLabel()
         self.refresh_button = QPushButton("새로 고침")
         self.refresh_button.clicked.connect(self.refresh_requested)
+        self.settings_button = QPushButton("설정")
+        self.settings_button.clicked.connect(self.settings_requested)
         self.logout_button = QPushButton("로그아웃")
         self.logout_button.clicked.connect(self.logout_requested)
         account.addWidget(self.account_label, 1)
         account.addWidget(self.last_fetch_label)
         account.addSpacing(8)
-        for button in (self.refresh_button, self.logout_button):
+        for button in (self.refresh_button, self.settings_button, self.logout_button):
             button.setMinimumSize(90, 30)
             account.addWidget(button)
         layout.addLayout(account)

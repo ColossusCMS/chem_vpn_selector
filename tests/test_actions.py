@@ -99,7 +99,8 @@ class MessageTest(unittest.TestCase):
             (ActionError("taken"), "다른 사람이 먼저 사용을 시작했습니다."),
             (ActionError("duplicate"), "같은 이름의 서버가 시트에 두 줄 이상 있어 바꿀 수 없습니다. 시트를 확인해 주세요."),
             (ActionError("not_found"), "시트에서 이 서버를 찾을 수 없습니다."),
-            (SheetsError("forbidden", "x"), "이 시트를 고칠 권한이 없습니다. 시트 공유 설정(편집자)을 확인해 주세요."),
+            (SheetsError("forbidden", "x"), "이 시트를 고칠 권한이 없습니다. 시트 공유 설정(편집자)을 확인해 주세요. (x)"),
+            (SheetsError("forbidden"), "이 시트를 고칠 권한이 없습니다. 시트 공유 설정(편집자)을 확인해 주세요."),
             (SheetsError("network"), "구글에 연결할 수 없습니다. 네트워크를 확인해 주세요."),
             (ValueError("내부"), "시트를 읽지 못했습니다."),
         ]

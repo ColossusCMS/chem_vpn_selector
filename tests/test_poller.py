@@ -14,7 +14,9 @@ from gsheet_desktop.alerts import Alert
 from gsheet_desktop.auth import AuthError
 from gsheet_desktop.board import Server, Snapshot
 from gsheet_desktop.config import Config
-from gsheet_desktop.poller import Poller, error_message, fetch_snapshot, next_delay
+from gsheet_desktop.poller import (
+    Poller, error_message, fetch_snapshot, next_delay, retry_delay, waited, woke,
+)
 from gsheet_desktop.sheets import SheetsError, batch_get_url
 
 
@@ -27,6 +29,23 @@ def wait_for(condition, ms=2000):          # 작업 스레드의 결과가 화�
 CFG = Config("SID", "cid", "sec", "시트1", "명단", "알림")
 SNAP = Snapshot((), "홍길동", datetime(2026, 12, 17, 14, 32))
 
+class WakeTest(unittest.TestCase):
+    def test_waited_uses_the_larger_clock(self):
+        self.assertEqual(waited(100.0, 130.0, 5000.0, 5630.0), 630.0)      # macOS: monotonic은 절전 중 멈춘다
+        self.assertEqual(waited(100.0, 730.0, 5000.0, 4000.0), 630.0)      # 시각을 뒤로 고친 경우
+
+    def test_woke(self):
+        self.assertEqual([woke(30, a) for a in (31, 90, 91, 4000)], [False, False, True, True])
+        self.assertTrue(woke(300, 361)); self.assertFalse(woke(300, 360))
+    def test_retry_delay(self):
+        self.assertEqual(retry_delay(30, 0, None), 30)
+        self.assertEqual(retry_delay(30, 2, None), 120)
+        self.assertEqual(retry_delay(30, 1, 5.0), 10)
+        self.assertEqual(retry_delay(30, 3, 59.0), 10)
+        self.assertEqual(retry_delay(30, 1, 60.0), 60)
+        self.assertEqual(retry_delay(30, 0, 5.0), 30)
+
+
 class NextDelayTest(unittest.TestCase):
     def test_backoff(self):
         self.assertEqual([next_delay(30, n) for n in range(6)], [30, 60, 120, 300, 300, 300])
@@ -38,7 +57,8 @@ class ErrorMessageTest(unittest.TestCase):
         cases = [
             (SheetsError("network"), "구글에 연결할 수 없습니다. 네트워크를 확인해 주세요."),
             (AuthError("network"), "구글에 연결할 수 없습니다. 네트워크를 확인해 주세요."),
-            (SheetsError("forbidden", "x"), "이 시트를 볼 권한이 없습니다. 시트 공유 설정을 확인해 주세요."),
+            (SheetsError("forbidden", "x"), "이 시트를 볼 권한이 없습니다. 시트 공유 설정을 확인해 주세요. (x)"),
+            (SheetsError("forbidden"), "이 시트를 볼 권한이 없습니다. 시트 공유 설정을 확인해 주세요."),
             (SheetsError("not_found"), "시트를 찾을 수 없습니다. config.json의 spreadsheet_id를 확인해 주세요."),
             (SheetsError("bad_range", "Unable to parse range: '명단'!A2:B"),
              "시트에서 탭을 찾을 수 없습니다. config.json의 탭 이름을 확인해 주세요. (Unable to parse range: '명단'!A2:B)"),
@@ -97,6 +117,12 @@ class PollerTest(unittest.TestCase):       # setUpClass에서 QApplication 준�
         self.assertEqual(self.snaps, [])          # 실패 뒤에는 60초를 기다리는 중이다
         p.refresh_now()
         self.assertTrue(wait_for(lambda: self.snaps == [SNAP]))
+
+    def test_set_interval_applies_immediately(self):
+        p = self.make(lambda: SNAP, interval=30); p.start()
+        self.assertTrue(wait_for(lambda: len(self.snaps) == 1))
+        p.set_interval(0.05)
+        self.assertTrue(wait_for(lambda: len(self.snaps) >= 4))
 
     def test_stop_discards_late_result(self):
         release = threading.Event()

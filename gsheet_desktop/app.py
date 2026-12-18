@@ -3,10 +3,10 @@ import time
 import webbrowser
 from datetime import datetime
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
-from gsheet_desktop.account import Account
+from gsheet_desktop.account import Account, restore_delay
 from gsheet_desktop.actions import (
     ActionRunner, cancel_reservation, close_reservation, finish_use, request_check,
     reserve, respond_check, set_reason, start_use, take_turn,
@@ -15,11 +15,13 @@ from gsheet_desktop.alerts import (
     KIND_TIMEOUT, KIND_TURN_REPLY, REPLY_DONE, TURN_SKIP, TURN_USE, new_id, parse_alerts,
 )
 from gsheet_desktop.auth import AuthError, post_form, refresh_tokens, run_login_flow
+from gsheet_desktop.autostart import system_autostart, wants_hidden
 from gsheet_desktop.board import Snapshot, now_kst, parse_board
 from gsheet_desktop.check_watch import CheckWatch
 from gsheet_desktop.config import ConfigError, config_path, load_config
 from gsheet_desktop.notify import Notifier
 from gsheet_desktop.poller import Poller, fetch_snapshot
+from gsheet_desktop.settings import open_store
 from gsheet_desktop.sheets import (
     a1, append_values, batch_get, get_json, post_json, put_json, update_values,
 )
@@ -28,6 +30,7 @@ from gsheet_desktop.token_store import KeyringTokenStore
 from gsheet_desktop.turn_watch import Closing, TurnWatch
 from gsheet_desktop.ui.main_window import MainWindow
 from gsheet_desktop.ui.popup import PopupWindow
+from gsheet_desktop.ui.settings_dialog import SettingsDialog
 from gsheet_desktop.ui.tray import TrayIcon
 from gsheet_desktop.usage_watch import UsageWatch
 
@@ -74,17 +77,63 @@ def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier) 
             post_form, config.client_id, config.client_secret, rt, time.time()
         ),
     )
+    store = open_store()
+    settings = store.load()
+    settings_dialog: SettingsDialog | None = None
     # 매번 조회 직전에 접근 토큰을 얻어 오래 켜 두어도 만료 전에 갱신한다.
     poller = Poller(lambda: fetch_snapshot(
         config, account.access_token(), account.email() or "", get_json, datetime.now()
-    ))
+    ), interval_seconds=settings.poll_seconds)
     previous = account.state()
+    # 숨김 시작 때도 로그인 복원이 끝날 때마다 다음 시도를 한 번만 예약한다.
+    restore_timer = QTimer(window)
+    restore_timer.setSingleShot(True)
+    restore_attempts = 0
     runner = ActionRunner()
-    usage_watch = UsageWatch()
+    usage_watch = UsageWatch(settings.usage_hours)
     check_watch = CheckWatch()
     turn_watch = TurnWatch()
+    turn_watch.set_poll_seconds(settings.poll_seconds)
     latest: Snapshot | None = None
     session = object()
+
+    def show_settings() -> None:
+        nonlocal settings_dialog
+        if settings_dialog is not None:
+            settings_dialog.raise_()
+            settings_dialog.activateWindow()
+            return
+        email = account.email()
+        if account.state() != "signed_in" or not email:
+            return
+        text = f"로그인: {latest.my_name} ({email})" if latest else f"로그인: {email}"
+        # 실행 파일을 옮기거나 OS에서 등록을 바꿀 수 있어 창을 열 때마다 다시 확인한다.
+        auto = system_autostart()
+        enabled = auto is not None and auto.is_enabled()
+        dialog = SettingsDialog(settings, enabled, auto is not None, text, window)
+
+        def finish_settings(result: int) -> None:
+            nonlocal settings, settings_dialog
+            settings_dialog = None
+            dialog.deleteLater()
+            if result != SettingsDialog.DialogCode.Accepted or account.state() != "signed_in":
+                return
+            settings, start_on_login = dialog.values()
+            store.save(settings)
+            usage_watch.set_interval(settings.usage_hours)
+            turn_watch.set_poll_seconds(settings.poll_seconds)
+            poller.set_interval(settings.poll_seconds)
+            if auto is not None and start_on_login != enabled:
+                try:
+                    auto.set_enabled(start_on_login)
+                except OSError:
+                    notifier.info("자동 실행을 설정하지 못했습니다.")
+            notifier.info("설정을 저장했습니다")
+
+        # open은 창을 띄운 뒤 바로 돌아온다. 설정을 고르는 동안에도 조회 결과를 받는다.
+        settings_dialog = dialog
+        dialog.finished.connect(finish_settings)
+        dialog.open()
 
     def action_io():
         # 쓰기 전 조회를 기다리는 사이에 재로그인하면 새 계정의 토큰으로
@@ -235,6 +284,8 @@ def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier) 
 
     def cancel_actions() -> None:
         nonlocal latest, session
+        if settings_dialog is not None:
+            settings_dialog.reject()
         session = object()
         latest = None
         runner.cancel()
@@ -242,8 +293,20 @@ def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier) 
         for alert_id in check_watch.reset() + turn_watch.reset():
             notifier.cancel(alert_id)
 
+    def retry_restore() -> None:
+        nonlocal restore_attempts
+        if account.state() == "offline":
+            restore_attempts += 1
+            account.restore()
+
     def show_state(state: str) -> None:
-        nonlocal previous
+        nonlocal previous, restore_attempts
+        # 사용자가 먼저 다시 시도하면 대기 중인 타이머만 멈춘다. 수동 시도는 횟수에 넣지 않는다.
+        restore_timer.stop()
+        if state == "offline":
+            restore_timer.start(restore_delay(restore_attempts) * 1000)
+        elif state in ("signed_in", "signed_out"):
+            restore_attempts = 0
         window.show_account_state(state, account.email())
         if state == "signed_in":
             poller.start()
@@ -252,9 +315,8 @@ def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier) 
             cancel_actions()
             poller.stop()
             window.clear_board()
-        # 직접 연 브라우저에서 돌아왔을 때만 창을 앞으로 가져온다.
-        # 자동 복원이 끝날 때 다른 프로그램의 입력을 방해하지 않기 위해서다.
-        if previous == "signing_in" and state == "signed_in":
+        # 자동 복원이 성공하면 트레이에 남고, 로그인이 만료되면 다시 로그인할 수 있게 한다.
+        if state == "signed_out" or (previous == "signing_in" and state == "signed_in"):
             window.show_and_raise()
         previous = state
 
@@ -297,6 +359,8 @@ def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier) 
     poller.snapshot_ready.connect(show_snapshot)
     poller.failed.connect(show_error)
     window.refresh_requested.connect(poller.refresh_now)
+    window.settings_requested.connect(show_settings)
+    restore_timer.timeout.connect(retry_restore)
     account.state_changed.connect(show_state)
     account.failed.connect(window.show_login_message)
     window.login_requested.connect(account.sign_in)
@@ -304,6 +368,7 @@ def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier) 
     window.login_retry_requested.connect(account.restore)
     window.logout_requested.connect(account.sign_out)
     # 계정 작업을 정리하기 전에 새 토큰을 요청할 수 있는 쓰기와 조회부터 멈춘다.
+    app.aboutToQuit.connect(restore_timer.stop)
     app.aboutToQuit.connect(cancel_actions)
     app.aboutToQuit.connect(runner.shutdown)
     app.aboutToQuit.connect(poller.shutdown)
@@ -354,10 +419,15 @@ def main() -> int:
     # 정보 알림이 오면 메인 창의 목록에 한 줄을 더한다.
     notifier.history_added.connect(window.add_history)
 
-    window.show()
+    hidden = wants_hidden(sys.argv) and isinstance(tray, TrayIcon)
+    if not hidden:
+        window.show()
     account = _connect_account(app, window, notifier)
     if account is not None:
         account.restore()
+    # 저장된 로그인이 없으면 처음부터 signed_out이라 상태 변경 신호가 오지 않는다.
+    if hidden and (account is None or account.state() == "signed_out"):
+        window.show()
 
     # 이벤트 루프는 tkinter의 mainloop()처럼 클릭이나 창 닫기 등의 이벤트를 기다리고
     # 처리한다. 트레이를 쓸 때는 창이 숨어도 종료 메뉴를 누를 때까지 계속 돈다.

@@ -23,6 +23,14 @@ class TurnWatchTest(unittest.TestCase):
     def poll(self, w, s, start, end):                 # 30초마다 조회한 것처럼 부르고 결과를 모은다
         return [w.check(s, later(t)) for t in range(start, end + 1, 30)]
 
+    def test_long_poll_interval_still_counts_as_continuous(self):
+        w = TurnWatch(); w.set_poll_seconds(120); s = snap(FREE, R_PARK, R_ME)
+        events = [w.check(s, later(t)) for t in range(0, 241, 120)]          # 0, 120, 240초
+        self.assertEqual(events, [NOTHING] * 3)
+        self.assertEqual(len(w.check(s, later(360)).close), 1)                # 360초 동안 이어서 봤다
+        w2 = TurnWatch(); w2.set_poll_seconds(120); w2.check(s, T0)
+        self.assertEqual(w2.check(s, later(400)), NOTHING)                    # 360초를 넘는 공백은 끊긴 것이다
+
     def test_first_and_free_asks_once(self):
         w = TurnWatch()
         self.assertEqual(w.check(snap(FREE, R_ME), T0), TurnEvents(ask=(POPUP,)))

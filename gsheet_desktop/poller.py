@@ -1,4 +1,5 @@
 import threading
+import time
 from collections.abc import Callable
 from datetime import datetime
 
@@ -17,6 +18,23 @@ def next_delay(base: float, failures: int) -> float:
     return max(base, (60, 120, 300)[min(failures, 3) - 1])
 
 
+def waited(mono_start: float, mono_end: float, wall_start: float, wall_end: float) -> float:
+    # macOS의 monotonic은 절전 중 멈추고, 벽시계만 쓰면 시각을 뒤로 고쳤을 때 절전을 놓친다.
+    # 시각을 1분 넘게 앞당겨 절전으로 오인해도 실패 횟수를 초기화하고 빨리 재시도할 뿐이다.
+    return max(mono_end - mono_start, wall_end - wall_start)
+
+
+def woke(expected_seconds: float, actual_seconds: float) -> bool:
+    return actual_seconds > expected_seconds + 60
+
+
+def retry_delay(base: float, failures: int, since_wake: float | None) -> float:
+    # 절전 직후에는 네트워크가 늦게 살아날 수 있어 첫 1분은 짧게 다시 시도한다.
+    if failures > 0 and since_wake is not None and since_wake < 60:
+        return 10
+    return next_delay(base, failures)
+
+
 def error_message(error: Exception) -> str:
     # 예기치 못한 예외에는 요청 주소 등이 있을 수 있으므로 원문을 출력하지 않는다.
     if isinstance(error, (AuthError, SheetsError)) and error.kind == "network":
@@ -25,7 +43,8 @@ def error_message(error: Exception) -> str:
         return "로그인이 유효하지 않습니다. 다시 로그인해 주세요."
     if isinstance(error, SheetsError):
         if error.kind == "forbidden":
-            return "이 시트를 볼 권한이 없습니다. 시트 공유 설정을 확인해 주세요."
+            message = "이 시트를 볼 권한이 없습니다. 시트 공유 설정을 확인해 주세요."
+            return f"{message} ({error.detail})" if error.detail else message
         if error.kind == "not_found":
             return "시트를 찾을 수 없습니다. config.json의 spreadsheet_id를 확인해 주세요."
         if error.kind == "bad_range":
@@ -78,6 +97,13 @@ class Poller(QObject):
                 self._wake.set()
                 self._wake = None
 
+    def set_interval(self, seconds: float) -> None:
+        with self._lock:
+            self._interval = seconds
+            # 예전 대기 시간이 길어도 새 설정을 저장하는 순간 한 번 조회한다.
+            if self._wake is not None:
+                self._wake.set()
+
     def refresh_now(self) -> None:
         with self._lock:
             if self._wake is not None:
@@ -89,6 +115,7 @@ class Poller(QObject):
     def _run(self) -> None:
         wake = None
         failures = 0
+        woke_at = None
         while True:
             with self._lock:
                 if self._wake is None:
@@ -96,7 +123,9 @@ class Poller(QObject):
                     return
                 if wake is not self._wake:
                     failures = 0
+                    woke_at = None
                     wake = self._wake
+                interval = self._interval
                 wake.clear()
 
             # 통신하는 동안에는 잠금을 잡지 않아 화면에서 즉시 중단을 요청할 수 있다.
@@ -110,7 +139,18 @@ class Poller(QObject):
                 self._result.emit(wake, snapshot)
 
             # sleep과 달리 Event.wait는 수동 새로 고침과 로그아웃 때 바로 깨어난다.
-            wake.wait(next_delay(self._interval, failures))
+            # 느린 통신을 절전으로 오인하지 않도록 요청이 끝난 뒤의 대기 시간만 잰다.
+            # 깨어난 뒤의 재시도 시간은 시각 변경의 영향을 받지 않도록 monotonic으로만 잰다.
+            mono_start = time.monotonic()
+            since_wake = None if woke_at is None else mono_start - woke_at
+            delay = retry_delay(interval, failures, since_wake)
+            wall_start = time.time()
+            wake.wait(delay)
+            wall_end = time.time()
+            mono_end = time.monotonic()
+            if woke(delay, waited(mono_start, mono_end, wall_start, wall_end)):
+                failures = 0
+                woke_at = mono_end
 
     @Slot(object, object)
     def _deliver(self, wake: threading.Event, result: Snapshot | str) -> None:

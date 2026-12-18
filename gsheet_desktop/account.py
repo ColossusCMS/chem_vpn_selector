@@ -17,6 +17,11 @@ _MESSAGES = {
 }
 
 
+def restore_delay(attempts: int) -> int:
+    # 부팅 직후에는 네트워크가 곧 연결될 수 있다. 실패가 이어지면 요청 간격을 늘린다.
+    return 10 if attempts < 6 else 60
+
+
 class Account(QObject):
     state_changed = Signal(str)
     failed = Signal(str)

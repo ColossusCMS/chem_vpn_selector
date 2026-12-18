@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from gsheet_desktop.account import Account
+from gsheet_desktop.account import Account, restore_delay
 from gsheet_desktop.auth import AuthError, Tokens
 from gsheet_desktop.token_store import MemoryTokenStore, StoredLogin
 
@@ -37,6 +37,9 @@ class AccountTest(unittest.TestCase):      # setUpClass에서 QApplication 준�
         self.account.failed.connect(self.failures.append)
         self.addCleanup(self.account.shutdown)
         return self.account
+
+    def test_restore_delay(self):
+        self.assertEqual([restore_delay(n) for n in (0, 5, 6, 20)], [10, 10, 60, 60])
 
     def test_restore_without_stored_login(self):
         a = self.make(); a.restore()

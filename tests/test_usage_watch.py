@@ -10,6 +10,16 @@ def mine(started="2026-12-17 09:00:00", name="DEV-03"): return Server(4, name, "
 def at(h, m=0): return datetime(2026, 12, 17, h, m)
 
 class UsageWatchTest(unittest.TestCase):
+    def test_set_interval_takes_a_new_baseline(self):
+        w = UsageWatch(); w.check(snap(mine()), at(9, 1)); w.set_interval(1)
+        self.assertEqual(w.check(snap(mine()), at(9, 30)), [])
+        self.assertEqual(w.check(snap(mine()), at(10, 0)), ["DEV-03: 사용한 지 1시간이 지났습니다"])
+    def test_interval_zero_turns_time_notices_off(self):
+        w = UsageWatch(interval_hours=0); w.check(snap(mine()), at(9, 1))
+        self.assertEqual(w.check(snap(mine()), at(23, 0)), [])
+        other = Server(4, "DEV-03", "사용 중", "홍길동", "2026-12-17 09:30:00", "")
+        self.assertEqual(len(w.check(snap(other), at(23, 1))), 1)
+
     def test_first_sight_is_silent_even_if_long(self):
         w = UsageWatch(); self.assertEqual(w.check(snap(mine()), at(14, 30)), [])
         self.assertEqual(w.check(snap(mine()), at(14, 59)), [])

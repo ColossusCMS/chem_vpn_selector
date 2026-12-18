@@ -32,8 +32,13 @@ class TurnWatch:
         self._mine: dict[str, Alert] = {}
         self._observed: dict[tuple[str, str], datetime] = {}
         self._last_check: datetime | None = None
+        self._max_gap = 90
         self._last_close: dict[str, datetime] = {}
         self._expired: set[str] = set()
+
+    def set_poll_seconds(self, seconds: float) -> None:
+        # 조회 주기를 길게 설정한 사람도 정상적인 조회 사이에는 관찰을 이어 간다.
+        self._max_gap = max(90, seconds * 3)
 
     def request(self, popup_id: str) -> Alert | None:
         return self._open.get(popup_id)
@@ -62,7 +67,7 @@ class TurnWatch:
     def check(self, snapshot: Snapshot, now: datetime) -> TurnEvents:
         # 시트에는 서버가 빈 시각이 없다. 절전이나 연결 끊김으로 보지 못한 시간은
         # 다른 사람의 차례를 넘기는 근거로 쓰지 않는다.
-        if self._last_check is not None and (now - self._last_check).total_seconds() > 90:
+        if self._last_check is not None and (now - self._last_check).total_seconds() > self._max_gap:
             self._observed.clear()
         self._last_check = now
         queues = reservation_queues(snapshot.alerts)

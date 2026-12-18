@@ -37,6 +37,13 @@ class MainWindowTest(unittest.TestCase):
         # Qt 창을 만들려면 QApplication이 필요하고, 한 프로세스에 하나만 둘 수 있다.
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_settings_button_emits(self):
+        window = self.signed_in(); got = []
+        window.settings_requested.connect(lambda: got.append(1))
+        self.assertEqual(window.settings_button.text(), "설정")
+        window.settings_button.click()
+        self.assertEqual(got, [1])
+
     def test_title(self):
         self.assertEqual(MainWindow().windowTitle(), "서버 현황")
 

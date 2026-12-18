@@ -10,6 +10,12 @@ class UsageWatch:
         self._expected: set[str] = set()
         self._steps: dict[tuple[str, str], int] = {}
 
+    def set_interval(self, hours: int) -> None:
+        if self._interval != hours:
+            self._interval = hours
+            # 간격이 바뀌면 지난 단계와 비교할 수 없다. 사용 표시의 변경 기록은 유지한다.
+            self._steps.clear()
+
     def expect_release(self, name: str) -> None:
         self._expected.add(name)
 
@@ -39,6 +45,8 @@ class UsageWatch:
             if name in changed:
                 messages.append(f"{name}: 내 사용 표시가 바뀌었습니다 (시트에서 줄이 없어졌습니다)")
         self._previous = current
+        if self._interval == 0:
+            return messages
 
         # 같은 서버를 다시 쓰면 시작 시각이 달라진다. 첫 조회에는 지난 알림을 몰아 보내지 않는다.
         steps = {}
