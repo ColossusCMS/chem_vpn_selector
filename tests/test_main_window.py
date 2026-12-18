@@ -6,13 +6,13 @@ from datetime import datetime
 # 테스트 중에는 실제 화면에 창이 뜨지 않도록 Qt를 불러오기 전에 설정한다.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import QAbstractItemView, QApplication
 
 from gsheet_desktop.alerts import Alert
-from gsheet_desktop.board import Server, Snapshot
+from gsheet_desktop.board import Server, Snapshot, build_snapshot
 
-from gsheet_desktop.ui.main_window import MainWindow
+from gsheet_desktop.ui.main_window import MainWindow, initial_size
 
 
 NOW = datetime(2026, 12, 17, 14, 32, 10)
@@ -37,6 +37,12 @@ class MainWindowTest(unittest.TestCase):
         # Qt 창을 만들려면 QApplication이 필요하고, 한 프로세스에 하나만 둘 수 있다.
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_config_needed_passes_through(self):
+        window = MainWindow(); got = []; window.config_requested.connect(lambda: got.append(1))
+        window.show_config_needed("설정 파일이 없습니다.")
+        self.assertIs(window._pages.currentWidget(), window.login_view)
+        window.login_view.config_button.click(); self.assertEqual(got, [1])
+
     def test_settings_button_emits(self):
         window = self.signed_in(); got = []
         window.settings_requested.connect(lambda: got.append(1))
@@ -44,12 +50,32 @@ class MainWindowTest(unittest.TestCase):
         window.settings_button.click()
         self.assertEqual(got, [1])
 
+    def test_header_buttons_keep_text_and_have_icons(self):
+        window = self.signed_in()
+        for button, text in ((window.refresh_button, "새로 고침"), (window.settings_button, "설정"),
+                             (window.logout_button, "로그아웃")):
+            with self.subTest(button=text):
+                self.assertEqual(button.text(), text)
+                self.assertFalse(button.icon().isNull())
+
     def test_title(self):
-        self.assertEqual(MainWindow().windowTitle(), "서버 현황")
+        self.assertEqual(MainWindow().windowTitle(), "VPN서버 접속 현황")
 
     def test_initial_size(self):
         window = MainWindow()
-        self.assertEqual((window.width(), window.height()), (900, 600))
+        self.assertEqual(window.size(), initial_size(window.screen().availableGeometry().size()))
+
+    def test_initial_size_caps_each_dimension_in_logical_pixels(self):
+        for available, expected in (
+            ((2560, 1392), (1100, 1066)),
+            ((1920, 1040), (1100, 936)),
+            ((1366, 728), (1100, 655)),
+            ((1092, 582), (982, 523)),
+            ((910, 485), (819, 436)),
+            ((1000, 1200), (900, 1066)),
+        ):
+            with self.subTest(available=available):
+                self.assertEqual(initial_size(QSize(*available)), QSize(*expected))
 
     def test_close_hides_to_tray(self):
         window = MainWindow(close_to_tray=True)
@@ -98,7 +124,7 @@ class MainWindowTest(unittest.TestCase):
         window = MainWindow()
         window.show_account_state("signed_in", "hong@example.kr")
         self.assertIsNot(window.centralWidget().currentWidget(), window.login_view)
-        self.assertEqual(window.account_label.text(), "로그인됨: hong@example.kr")
+        self.assertEqual(window.account_label.text(), "hong@example.kr님, 안녕하세요!")
 
     def test_back_to_login_view_on_sign_out(self):
         window = MainWindow()
@@ -134,29 +160,96 @@ class MainWindowTest(unittest.TestCase):
 
     def test_before_first_snapshot(self):
         window = self.signed_in()
-        self.assertEqual(window.account_label.text(), "로그인됨: kim@example.kr")
+        self.assertEqual(window.account_label.text(), "kim@example.kr님, 안녕하세요!")
         self.assertEqual(window.last_fetch_label.text(), "조회 중…")
         self.assertEqual(window.server_table.rowCount(), 0)
 
     def test_table_shows_servers(self):
         window = self.signed_in(); window.show_snapshot(SNAP)
         headers = [window.server_table.horizontalHeaderItem(c).text() for c in range(7)]
-        self.assertEqual(headers, ["서버", "상태", "사용자", "시작 시각", "이유", "예약", "동작"])
+        self.assertEqual(headers, ["서버", "상태", "사용자", "시작 시각",
+                                   "장기접속 사유(~종료예정일시)", "예약", "동작"])
+        self.assertEqual(window.server_table.horizontalHeaderItem(4).toolTip(), headers[4])
         self.assertEqual(table_rows(window), [
             ["DEV-01", "사용 가능", "-", "-", ""],
             ["DEV-02", "사용 중", "홍길동", "2026-12-17 09:10:00", "DB 이관 ~19시"],
             ["DEV-03", "사용 중", "나", "2026-12-17 13:05:00", ""],
             ["STG-01", "사용 중", "나", "어제부터", "배포 검증"]])
 
+    def test_all_column_headers_are_centered(self):
+        window = self.signed_in()
+        table = window.server_table
+        header = table.horizontalHeader()
+        for column in range(7):
+            override = table.horizontalHeaderItem(column).data(Qt.TextAlignmentRole)
+            self.assertEqual(override or header.defaultAlignment(), Qt.AlignCenter, column)
+
+    def test_board_cell_alignment(self):
+        window = self.signed_in()
+        window.show_snapshot(dataclasses.replace(SNAP, alerts=QUEUE))
+        table = window.server_table
+        left = Qt.AlignLeft | Qt.AlignVCenter
+        expected = (left, Qt.AlignCenter, Qt.AlignCenter, Qt.AlignCenter, left, Qt.AlignCenter)
+        for row in range(table.rowCount()):
+            for column, alignment in enumerate(expected):
+                self.assertEqual(table.item(row, column).textAlignment(), alignment, (row, column))
+        # 같은 칸이 다음 조회에서 '-'로 바뀌면 정렬도 함께 바뀐다.
+        server = dataclasses.replace(SNAP.servers[0], reason="-")
+        window.show_snapshot(dataclasses.replace(SNAP, servers=(server,)))
+        self.assertEqual(table.item(0, 4).textAlignment(), Qt.AlignCenter)
+
+    def test_server_names_fit_on_first_show_at_default_width(self):
+        window = self.signed_in()
+        self.addCleanup(window.close)
+        window.resize(1100, 700)
+        names = ("STG-BATCH-APP-01", "통합테스트관리서버실", "WWWW-WWWW-WWWW-1")
+        servers = tuple(dataclasses.replace(s, name=n) for s, n in zip(SNAP.servers, names))
+        window.show_snapshot(dataclasses.replace(SNAP, servers=servers))
+        window.show()
+        self.app.processEvents()
+        table = window.server_table
+        for row, name in enumerate(names):
+            hint = table.sizeHintForIndex(table.model().index(row, 0))
+            self.assertGreaterEqual(table.columnWidth(0), hint.width(), name)
+
     def test_header_after_snapshot(self):
         window = self.signed_in(); window.show_snapshot(SNAP)
-        self.assertEqual(window.account_label.text(), "로그인됨: 김철수 (kim@example.kr)")
+        self.assertEqual(window.account_label.text(), "김철수(kim@example.kr)님, 안녕하세요!")
         self.assertEqual(window.last_fetch_label.text(), "마지막 조회 14:32:10")
+
+    def test_greeting_only_uses_a_name_from_the_roster(self):
+        window = self.signed_in()
+        email = "kim@example.kr"
+        snap = build_snapshot([], [], email, NOW)
+        self.assertEqual(snap.my_name, "kim")  # 시트에서 사용하는 이름은 유지한다.
+        window.show_snapshot(snap)
+        self.assertEqual(window.account_label.text(), "kim@example.kr님, 안녕하세요!")
+        window.show_snapshot(build_snapshot([], [[email, "kim"]], email, NOW))
+        self.assertEqual(window.account_label.text(), "kim(kim@example.kr)님, 안녕하세요!")
+
+    def test_long_greeting_elides_and_restores_on_resize(self):
+        window = MainWindow()
+        email = "a.very.long.account.for.testing@example.invalid"
+        window.show_account_state("signed_in", email)
+        window.show_snapshot(SNAP)
+        window.resize(800, 600)
+        window.show()
+        self.addCleanup(window.close)
+        self.app.processEvents()
+        label = window.account_label
+        full = f"김철수({email})님, 안녕하세요!"
+        self.assertEqual(label.toolTip(), full)
+        self.assertTrue(label.text().endswith("…"))
+        window.resize(1400, 600)
+        self.app.processEvents()
+        self.assertEqual(label.text(), full)
+        window.show_account_state("signed_out", None)
+        self.assertEqual((label.text(), label.toolTip()), ("", ""))
 
     def test_my_cards(self):
         window = self.signed_in(); window.show_snapshot(SNAP)
         self.assertEqual(window.my_card_texts(), [
-            ["DEV-03", "13:05부터 1시간 27분째", ""],
+            ["DEV-03", "13:05부터 · 1시간 27분째", ""],
             ["STG-01", "시작: 어제부터", "배포 검증"]])
         self.assertTrue(window.my_empty_label.isHidden())
 
@@ -166,6 +259,58 @@ class MainWindowTest(unittest.TestCase):
         self.assertEqual(window.my_card_texts(), [])
         self.assertFalse(window.my_empty_label.isHidden())
         self.assertEqual(window.my_empty_label.text(), "사용 중인 서버가 없습니다")
+
+    def test_card_count_does_not_move_table(self):
+        window = self.signed_in()
+        window.resize(820, 720)  # 세 장이면 가로 막대가 나타나는 폭이다.
+        window.show()
+        self.addCleanup(window.close)
+        positions = []
+        for count in (0, 1, 3, 0):
+            rows = tuple(dataclasses.replace(SNAP.servers[2], name=f"DEV-{i}") for i in range(count))
+            window.show_snapshot(Snapshot(rows, SNAP.my_name, NOW))
+            # 카드 배치 뒤에 생기는 스크롤 영역의 크기 변경까지 처리한다.
+            self.app.processEvents()
+            self.app.processEvents()
+            area, table = window._card_area, window.server_table
+            self.assertTrue(area.isVisible())
+            self.assertEqual(window.my_empty_label.isVisible(), count == 0)
+            self.assertEqual(area.horizontalScrollBar().maximum() > 0, count == 3)
+            positions.append((area.height(), table.mapTo(window, table.rect().topLeft()).y()))
+        self.assertEqual(len(set(positions)), 1)
+
+    def test_table_stops_at_eight_rows_and_history_gets_extra_height(self):
+        window = self.signed_in()
+        window.resize(1100, 1000)
+        window.show()
+        self.addCleanup(window.close)
+        rows = tuple(dataclasses.replace(SNAP.servers[0], name=f"DEV-{i}") for i in range(10))
+        table = window.server_table
+        for count in (8, 10):
+            window.show_snapshot(Snapshot(rows[:count], SNAP.my_name, NOW))
+            self.app.processEvents()
+            self.assertEqual(table.viewport().height(), 8 * table.rowHeight(0))
+            self.assertEqual(table.verticalScrollBar().maximum(), count - 8)
+        height, history = table.height(), window.history_list.height()
+        window.resize(1100, 1150)
+        self.app.processEvents()
+        self.assertEqual(table.height(), height)
+        self.assertEqual(window.history_list.height(), history + 150)
+
+    def test_narrow_window_keeps_actions_in_view(self):
+        window = self.signed_in()
+        window.show_snapshot(dataclasses.replace(SNAP, alerts=QUEUE))
+        window.resize(initial_size(QSize(910, 485)))
+        window.show()
+        self.addCleanup(window.close)
+        self.app.processEvents()
+        table = window.server_table
+        self.assertEqual(table.horizontalScrollBar().maximum(), 0)
+        self.assertGreaterEqual(table.viewport().height(), table.rowHeight(0))
+        self.assertTrue(window.reserve_button(1).isVisible())
+        window.show_connection_error("구글에 연결할 수 없습니다. 네트워크를 확인해 주세요.")
+        self.app.processEvents()
+        self.assertEqual(window.size(), initial_size(QSize(910, 485)))
 
     def test_connection_error_keeps_board_and_clears_on_success(self):
         window = self.signed_in(); window.show_snapshot(SNAP)
@@ -206,7 +351,28 @@ class MainWindowTest(unittest.TestCase):
         window.show_account_state("signed_in", "kim@example.kr"); window.show_snapshot(SNAP)
         times[0] = datetime(2026, 12, 17, 15, 5, 0)
         window.refresh_elapsed()       # 30초 타이머가 부르는 메서드
-        self.assertEqual(window.my_card_texts()[0][1], "13:05부터 2시간 0분째")
+        self.assertEqual(window.my_card_texts()[0][1], "13:05부터 · 2시간 0분째")
+        times[0] = datetime(2026, 12, 18, 0, 5)
+        window.refresh_elapsed()
+        self.assertEqual(window.my_card_texts()[0][1], "12-17 13:05부터 · 11시간 0분째")
+
+    def test_long_card_name_and_changing_queue(self):
+        # 테마가 없는 기본 글꼴에서도 대기 인원과 관계없이 말줄임되는 길이로 둔다.
+        name = "긴이름서버" * 8
+        row = dataclasses.replace(SNAP.servers[2], name=name)
+        queue = tuple(rsv(str(i), name, f"대기자{i}") for i in range(12))
+        window = self.signed_in()
+        window.show()
+        self.addCleanup(window.close)
+        for alerts, text in ((queue, "대기 12명"), ((), "대기 없음")):
+            window.show_snapshot(Snapshot((row,), SNAP.my_name, NOW, alerts))
+            self.app.processEvents()
+            card = window.my_cards()[0]
+            self.assertEqual(card.name_label.toolTip(), name)
+            self.assertTrue(card.name_label.text().endswith("…"))
+            self.assertLess(card.name_label.geometry().right(), card.queue_label.x())
+            self.assertEqual(card.queue_label.text(), text)
+            self.assertLess(card.save_button.geometry().bottom(), card.finish_button.y())
 
     def test_table_buttons_do_not_take_focus(self):
         window = self.signed_in(); window.show_snapshot(SNAP)
@@ -312,6 +478,153 @@ class MainWindowTest(unittest.TestCase):
         self.assertTrue(window.action_button(0).isEnabled())
         self.assertTrue(card.save_button.isEnabled())
 
+
+    def visible_board(self):
+        window = self.signed_in()
+        self.addCleanup(window.close)
+        window.show_snapshot(SNAP)
+        window.show()
+        self.app.processEvents()
+        return window
+
+    def test_only_accepted_button_spins_until_done(self):
+        window = self.visible_board()
+        self.assertFalse(window._spin_timer.isActive())
+        card = window.my_cards()[0]
+        card.reason_edit.setText("변경")
+        for signal in (window.start_requested, window.finish_requested, window.reason_requested,
+                       window.check_requested, window.reserve_requested, window.reserve_cancel_requested):
+            signal.connect(lambda *args: window.set_busy(True))
+        for button in (window.action_button(0), window.action_button(1), window.action_button(2),
+                       window.reserve_button(1), card.finish_button, card.save_button):
+            with self.subTest(text=button.text()):
+                before = (button.text(), button.geometry(), window.last_fetch_label.geometry())
+                button.click()
+                self.app.processEvents()
+                self.assertEqual((button.text(), button.geometry(), window.last_fetch_label.geometry()), before)
+                self.assertTrue(window.processing_label.isVisible())
+                self.assertFalse(button.isEnabled())
+                self.assertTrue(window._spin_timer.isActive())
+                angle = button.angle
+                self.assertIsNotNone(angle)
+                window._advance_spin()
+                self.assertNotEqual(angle, button.angle)
+                # 버튼이 잠긴 사이 다른 요청을 시도해도 표시는 옮겨 가지 않는다.
+                window.action_button(3).click()
+                self.assertIsNone(window.action_button(3).angle)
+                self.assertIsNotNone(button.angle)
+                window.set_busy(False)
+                self.assertIsNone(button.angle)
+                self.assertFalse(window.processing_label.isVisible())
+                self.assertFalse(window._spin_timer.isActive())
+        window.show_snapshot(dataclasses.replace(SNAP, alerts=QUEUE))
+        cancel = window.reserve_button(1)
+        cancel.click()
+        self.assertIsNotNone(cancel.angle)
+        window.set_busy(False)
+        self.assertIsNone(cancel.angle)
+
+    def test_working_button_tracks_server_and_action_after_redraw(self):
+        window = self.visible_board()
+        window.reserve_requested.connect(lambda name: window.set_busy(True))
+        window.reserve_button(1).click()
+        reordered = dataclasses.replace(SNAP, servers=SNAP.servers[1:] + SNAP.servers[:1])
+        window.show_snapshot(reordered)
+        self.assertIsNotNone(window.reserve_button(0).angle)
+        self.assertIsNone(window.action_button(0).angle)
+        window.show_snapshot(dataclasses.replace(reordered, alerts=QUEUE))
+        self.assertIsNone(window.reserve_button(0).angle)  # 이제 예약 취소 버튼이다.
+        self.assertTrue(window.processing_label.isVisible())
+        window.set_busy(False)
+
+    def test_duplicate_names_do_not_duplicate_indicator_on_redraw(self):
+        window = self.visible_board()
+        snap = dataclasses.replace(SNAP, servers=(SNAP.servers[0], SNAP.servers[0]))
+        window.show_snapshot(snap)
+        window.start_requested.connect(lambda name: window.set_busy(True))
+        window.action_button(1).click()
+        window.show_snapshot(snap)
+        self.assertIsNone(window.action_button(0).angle)
+        self.assertIsNotNone(window.action_button(1).angle)
+        window.set_busy(False)
+        self.assertIsNone(window.action_button(1).angle)
+
+    def test_card_and_table_finish_indicators_stay_separate(self):
+        window = self.visible_board()
+        window.finish_requested.connect(lambda name: window.set_busy(True))
+        card = window.my_cards()[0]
+        for button, other in ((card.finish_button, window.action_button(2)),
+                              (window.action_button(2), card.finish_button)):
+            button.click()
+            window.show_snapshot(SNAP)
+            self.assertIsNotNone(button.angle)
+            self.assertIsNone(other.angle)
+            # 대기 중인 자동 기록은 윗줄에서만 표시한다.
+            window.finish_action_indicator()
+            self.assertTrue(window.processing_label.isVisible())
+            self.assertIsNone(button.angle)
+            self.assertFalse(button.isEnabled())
+            window.set_busy(False)
+
+    def test_rejected_request_does_not_mark_later_automatic_job(self):
+        window = self.visible_board()
+        window.action_button(0).click()  # 요청을 받아 줄 작업이 없다.
+        self.assertFalse(window._spin_timer.isActive())
+        window.set_busy(True)
+        self.assertTrue(window.processing_label.isVisible())
+        self.assertIsNone(window.action_button(0).angle)
+        window.hide()
+        self.assertFalse(window._spin_timer.isActive())
+        window.show()
+        self.assertTrue(window._spin_timer.isActive())
+        window.set_busy(False)
+        self.assertFalse(window._spin_timer.isActive())
+
+    def test_only_manual_refresh_spins_until_next_result(self):
+        window = self.visible_board()
+        window.show_snapshot(SNAP)
+        self.assertFalse(window._spin_timer.isActive())
+        for complete in (lambda: window.show_snapshot(SNAP), lambda: window.show_connection_error("실패")):
+            window.refresh_button.click()
+            self.assertTrue(window._spin_timer.isActive())
+            self.assertFalse(window.processing_label.isVisible())
+            self.assertIsNotNone(window.refresh_button.angle)
+            complete()
+            self.assertIsNone(window.refresh_button.angle)
+            self.assertFalse(window._spin_timer.isActive())
+        window.refresh_button.click()
+        window._refresh_until = -1
+        window._advance_spin()
+        self.assertFalse(window._spin_timer.isActive())
+
+    def test_refresh_result_does_not_stop_active_write(self):
+        window = self.visible_board()
+        window.start_requested.connect(lambda name: window.set_busy(True))
+        window.action_button(0).click()
+        window.refresh_button.click()
+        window.show_snapshot(SNAP)
+        self.assertIsNone(window.refresh_button.angle)
+        self.assertIsNotNone(window.action_button(0).angle)
+        self.assertTrue(window._spin_timer.isActive())
+        window.set_busy(False)
+
+    def test_indicators_clear_on_error_logout_and_clear_board(self):
+        window = self.visible_board()
+        window.start_requested.connect(lambda name: window.set_busy(True))
+        for reset in (lambda: window.show_connection_error("오류"),
+                      lambda: window.show_account_state("signed_out", None), window.clear_board):
+            window.show_account_state("signed_in", "kim@example.kr")
+            window.show_snapshot(SNAP)
+            window.action_button(0).click()
+            window.refresh_button.click()
+            reset()
+            self.assertTrue(window.processing_label.isHidden())
+            self.assertIsNone(window.refresh_button.angle)
+            self.assertFalse(window._spin_timer.isActive())
+            if window.server_table.rowCount():
+                self.assertIsNone(window.action_button(0).angle)
+                self.assertFalse(window.action_button(0).isEnabled())
+            window.set_busy(False)
 
     def test_check_button_emits(self):
         window = self.signed_in(); window.show_snapshot(SNAP); got = []

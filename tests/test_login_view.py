@@ -18,6 +18,16 @@ class LoginViewTest(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self): self.view = LoginView()
+    def test_config_needed_shows_button_and_hides_login(self):
+        view = LoginView(); got = []; view.config_requested.connect(lambda: got.append(1))
+        self.assertTrue(view.config_button.isHidden())
+        view.show_config_needed("설정 파일이 없습니다.")
+        self.assertEqual(view.config_button.text(), "설정 파일 가져오기")
+        self.assertFalse(view.config_button.isHidden()); self.assertTrue(view.login_button.isHidden())
+        view.config_button.click(); self.assertEqual(got, [1])
+        view.set_state("signed_out")
+        self.assertTrue(view.config_button.isHidden()); self.assertFalse(view.login_button.isHidden())
+
     def test_states(self):
         expected = {
             "signed_out": ("구글 계정으로 로그인해 주세요.", ["구글 계정으로 로그인"]),

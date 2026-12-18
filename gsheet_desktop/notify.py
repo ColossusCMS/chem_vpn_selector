@@ -4,6 +4,7 @@ from datetime import datetime
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication
 
+from gsheet_desktop import APP_TITLE
 from gsheet_desktop.ui.popup import PopupRequest, PopupWindow
 
 
@@ -37,7 +38,7 @@ class Notifier(QObject):
 
     def info(self, text: str) -> None:
         # OS에서 알림을 차단했더라도 메인 창에서는 읽을 수 있게 한다.
-        self._tray.notify("서버 현황", text)
+        self._tray.notify(APP_TITLE, text)
         self.history_added.emit(self._clock().strftime("%H:%M"), text)
 
     def ask(self, request: PopupRequest) -> None:

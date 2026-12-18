@@ -1,8 +1,11 @@
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QVBoxLayout, QWidget
 
+from gsheet_desktop.ui import theme
+
 
 class LoginView(QWidget):
+    config_requested = Signal()
     login_requested = Signal()
     cancel_requested = Signal()
     retry_requested = Signal()
@@ -13,26 +16,28 @@ class LoginView(QWidget):
         self._login_url = ""
         # 양쪽의 여유 공간이 늘어나게 해 창 크기가 달라져도 안내와 버튼을 가운데 둔다.
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(32, 32, 32, 32)
-        layout.setSpacing(18)
+        layout.setContentsMargins(*theme.LOGIN_MARGINS)
+        layout.setSpacing(theme.LOGIN_GAP)
         layout.addStretch()
         self.guide_label = QLabel()
-        font = self.guide_label.font()
-        font.setBold(True)
-        font.setPointSizeF(font.pointSizeF() * 1.5)
-        self.guide_label.setFont(font)
+        self.guide_label.setObjectName("guide")
         self.guide_label.setAlignment(Qt.AlignCenter)
         self.guide_label.setWordWrap(True)
         layout.addWidget(self.guide_label)
 
+        self.config_button = QPushButton("설정 파일 가져오기")
         self.login_button = QPushButton("구글 계정으로 로그인")
         self.copy_button = QPushButton("로그인 주소 복사")
         self.cancel_button = QPushButton("취소")
         self.retry_button = QPushButton("다시 시도")
-        for button in (self.login_button, self.copy_button, self.cancel_button, self.retry_button):
-            button.setMinimumSize(210, 40)
+        for button in (self.config_button, self.login_button, self.retry_button):
+            button.setProperty("variant", "primary")
+        for button in (self.config_button, self.login_button, self.copy_button,
+                       self.cancel_button, self.retry_button):
+            button.setMinimumSize(*theme.LOGIN_SIZE)
             layout.addWidget(button, alignment=Qt.AlignCenter)
         # 화면은 요청만 전달한다. 브라우저를 여는 일과 취소 처리는 Account가 맡는다.
+        self.config_button.clicked.connect(self.config_requested)
         self.login_button.clicked.connect(self.login_requested)
         self.copy_button.clicked.connect(self._copy_login_url)
         self.cancel_button.clicked.connect(self.cancel_requested)
@@ -40,6 +45,7 @@ class LoginView(QWidget):
 
         # 경로나 오류 문구가 HTML로 해석되지 않도록 일반 텍스트로만 표시한다.
         self.message_label = QLabel()
+        self.message_label.setObjectName("secondary")
         self.message_label.setTextFormat(Qt.PlainText)
         self.message_label.setWordWrap(True)
         self.message_label.setAlignment(Qt.AlignCenter)
@@ -48,6 +54,15 @@ class LoginView(QWidget):
         layout.addStretch()
         self.set_message("")
         self.set_state("signed_out")
+
+    def show_config_needed(self, text: str) -> None:
+        # 설정을 읽기 전에는 로그인에 필요한 정보가 없으므로 파일 선택만 제공한다.
+        self.set_state("signed_out")
+        self.guide_label.setTextFormat(Qt.PlainText)
+        self.guide_label.setText(text)
+        self.set_message("")
+        self.login_button.hide()
+        self.config_button.show()
 
     def set_state(self, state: str) -> None:
         guides = {
@@ -63,6 +78,7 @@ class LoginView(QWidget):
         if not self._signing_in:
             self.set_login_url("")
         self.guide_label.setText(guides.get(state, ""))
+        self.config_button.hide()
         self.login_button.setVisible(state == "signed_out")
         self.cancel_button.setVisible(self._signing_in)
         self.retry_button.setVisible(state == "offline")

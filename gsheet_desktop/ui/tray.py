@@ -1,32 +1,67 @@
 import sys
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
+
+from gsheet_desktop import APP_TITLE
+from gsheet_desktop.ui.theme import BLUE, BLUE_DOWN, PAPER
+
+
+ICON_SIZES = (16, 20, 24, 32, 48, 64, 256)
+
+
+def draw_icon(size: int, pending: bool = False) -> QPixmap:
+    # 창과 트레이, 배포 파일이 같은 64단위 도형을 공유한다.
+    image = QPixmap(size, size)
+    image.fill(Qt.transparent)
+    with QPainter(image) as painter:
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.scale(size / 64, size / 64)
+        painter.setPen(Qt.NoPen)
+        background = QLinearGradient(14, 2, 46, 62)
+        background.setColorAt(0, QColor("#227EFA"))
+        background.setColorAt(1, QColor("#1338A2"))
+        painter.setBrush(background)
+        painter.drawEllipse(QRectF(1, 1, 62, 62))
+
+        def box(color: str, x: float, y: float, w: float, h: float, radius: float) -> None:
+            painter.setBrush(QColor(color))
+            painter.drawRoundedRect(QRectF(x, y, w, h), radius, radius)
+
+        # 트레이에서 가는 선이 흐려지지 않도록 가운데 회선을 조금 넓힌다.
+        line = 6 if size == 16 else 4
+        box(PAPER, 32 - line / 2, 31, line, 15, 1)
+        box(PAPER, 16, 44, 32, 4, 2)
+        # 작은 서버 두 단은 실제 픽셀 경계에 맞추고 오른쪽 장식선을 생략한다.
+        if size in (16, 20, 24):
+            unit = 64 / size
+            top, height = {16: (3, 2), 20: (4, 3), 24: (4, 4)}[size]
+            for y in (top, top + height + 1):
+                box(PAPER, top * unit, y * unit, (size - 2 * top) * unit, height * unit, 3)
+                box(BLUE_DOWN, (top + 1) * unit, (y + height / 2) * unit - 3, 6, 6, 3)
+        else:
+            for y in (12, 25):
+                box(PAPER, 14, y, 36, 10, 3)
+                box(BLUE_DOWN, 18, y + 2.5, 5, 5, 2.5)
+                box(BLUE, 35, y + 3.5, 10, 3, 1.5)
+        for x in (18, 46):
+            box("#62F0D3", x - 5, 41, 10, 10, 5)
+
+        if pending:
+            # 흰 경계를 최소 한 픽셀 남겨 빨간 점이 작은 크기에서도 보이게 한다.
+            painter.setPen(QPen(QColor(PAPER), max(2, 64 / size)))
+            painter.setBrush(QColor("#EB303F"))
+            painter.drawEllipse(QRectF(41, 1, 22, 22))
+    return image
 
 
 def make_icon(pending: bool) -> QIcon:
-    # 작은 트레이 아이콘도 고배율 화면에서 선명하도록 크게 그려 Qt가 줄이게 한다.
-    image = QPixmap(64, 64)
-    image.fill(Qt.transparent)
-    painter = QPainter(image)
-    painter.setRenderHint(QPainter.Antialiasing)
-    painter.setPen(Qt.NoPen)
-    painter.setBrush(QColor("#1763B6"))
-    painter.drawRoundedRect(2, 2, 60, 60, 14, 14)
-
-    font = painter.font()
-    font.setPixelSize(44)
-    font.setBold(True)
-    painter.setFont(font)
-    painter.setPen(Qt.white)
-    painter.drawText(image.rect(), Qt.AlignCenter, "S")
-    if pending:
-        # 흰 테두리를 두어 빨간 점과 파란 바탕이 작은 크기에서도 구분되게 한다.
-        painter.setBrush(QColor("#EB303F"))
-        painter.drawEllipse(41, 1, 22, 22)
-    painter.end()
-    return QIcon(image)
+    # 100·125·150% 트레이에는 각각 16·20·24px 원본을 제공한다.
+    icon = QIcon()
+    for size in ICON_SIZES:
+        icon.addPixmap(draw_icon(size, pending))
+    return icon
 
 
 class TrayIcon(QSystemTrayIcon):
@@ -58,7 +93,7 @@ class TrayIcon(QSystemTrayIcon):
     def set_pending(self, pending: bool) -> None:
         self._pending = pending
         self.setIcon(make_icon(pending))
-        self.setToolTip("서버 현황 — 응답 대기 중" if pending else "서버 현황")
+        self.setToolTip(f"{APP_TITLE} — 응답 대기 중" if pending else APP_TITLE)
 
     def is_pending(self) -> bool:
         return self._pending

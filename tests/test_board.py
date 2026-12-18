@@ -4,7 +4,7 @@ from datetime import datetime
 from gsheet_desktop.alerts import Alert
 from gsheet_desktop.board import (
     Server, build_snapshot, elapsed_text, is_mine, my_servers, parse_board,
-    parse_roster, resolve_name, started_clock,
+    parse_roster, resolve_name, started_clock, started_label,
     elapsed_seconds, find_rows, started_text,
 )
 
@@ -69,6 +69,24 @@ class ElapsedTest(unittest.TestCase):
     def test_started_clock(self):
         self.assertEqual(started_clock("2026-12-17 13:05:00"), "13:05")
         self.assertIsNone(started_clock("-"))
+
+
+class StartedLabelTest(unittest.TestCase):
+    def test_today(self):
+        self.assertEqual(started_label("2026-12-18 12:08:24", datetime(2026, 12, 18, 14, 32)),
+                         "12:08부터 · 2시간 23분째")
+
+    def test_yesterday(self):
+        self.assertEqual(started_label("2026-12-17 12:08:00", datetime(2026, 12, 18, 15, 8)),
+                         "12-17 12:08부터 · 1일 3시간째")
+
+    def test_previous_year(self):
+        self.assertEqual(started_label("2025-12-31 23:50:00", datetime(2026, 1, 13, 1, 50)),
+                         "2025-12-31 23:50부터 · 12일 2시간째")
+
+    def test_invalid_or_future(self):
+        for value in ("어제부터", "-", "2027-01-01 12:00:00"):
+            self.assertIsNone(started_label(value, datetime(2026, 12, 18)), value)
 
 
 class Stage5HelpersTest(unittest.TestCase):

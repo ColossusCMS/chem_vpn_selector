@@ -7,6 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
 
+from gsheet_desktop import APP_TITLE
 from gsheet_desktop.notify import Notifier
 from gsheet_desktop.ui.popup import PopupRequest, PopupWindow
 
@@ -44,7 +45,7 @@ class NotifierTest(unittest.TestCase):
 
     def test_info_notifies_and_records(self):
         self.notifier.info("DEV-03을 2시간째 사용 중입니다")
-        self.assertEqual(self.tray.messages, [("서버 현황", "DEV-03을 2시간째 사용 중입니다")])
+        self.assertEqual(self.tray.messages, [(APP_TITLE, "DEV-03을 2시간째 사용 중입니다")])
         self.assertEqual(self.history, [("14:30", "DEV-03을 2시간째 사용 중입니다")])
         self.assertEqual(self.alerts, [])
 

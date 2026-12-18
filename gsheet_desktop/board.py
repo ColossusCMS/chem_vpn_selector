@@ -27,6 +27,8 @@ class Snapshot:
     my_name: str
     fetched_at: datetime
     alerts: tuple[Alert, ...] = ()
+    # 시트에는 이메일 앞부분을 대신 써도, 인사말은 명단에서 찾은 이름만 쓴다.
+    name_from_roster: bool = True
 
 
 def parse_board(rows: list[list[str]]) -> tuple[Server, ...]:
@@ -91,8 +93,10 @@ def elapsed_seconds(started: str, now: datetime) -> int | None:
 
 def elapsed_text(started: str, now: datetime) -> str | None:
     seconds = elapsed_seconds(started, now)
-    if seconds is None:
-        return None
+    return _format_elapsed(seconds) if seconds is not None else None
+
+
+def _format_elapsed(seconds: int) -> str:
     hours, minutes = divmod(seconds // 60, 60)
     days, hours = divmod(hours, 24)
     if days:
@@ -107,7 +111,23 @@ def started_clock(started: str) -> str | None:
     return start.strftime("%H:%M") if start else None
 
 
+def started_label(started: str, now: datetime) -> str | None:
+    # 조회 시각이 아닌 화면 시계로 비교해야 새 조회 없이도 자정에 날짜가 붙는다.
+    start = parse_time(started)
+    if start is None or start > now:
+        return None
+    if start.year != now.year:
+        pattern = "%Y-%m-%d %H:%M"
+    elif start.date() != now.date():
+        pattern = "%m-%d %H:%M"
+    else:
+        pattern = "%H:%M"
+    elapsed = _format_elapsed(int((now - start).total_seconds()))
+    return f"{start.strftime(pattern)}부터 · {elapsed}"
+
+
 def build_snapshot(board_rows: list[list[str]], roster_rows: list[list[str]],
                    email: str, now: datetime, alert_rows=()) -> Snapshot:
-    return Snapshot(parse_board(board_rows), resolve_name(email, parse_roster(roster_rows)),
-                    now, parse_alerts(alert_rows))
+    roster = parse_roster(roster_rows)
+    return Snapshot(parse_board(board_rows), resolve_name(email, roster), now,
+                    parse_alerts(alert_rows), name_from_roster=email.strip().lower() in roster)

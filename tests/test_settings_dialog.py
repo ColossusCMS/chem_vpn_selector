@@ -12,7 +12,13 @@ class SettingsDialogTest(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def make(self, settings=Settings(45, 4), on=True, available=True):
-        return SettingsDialog(settings, on, available, "로그인: 김철수 (kim@example.kr)")
+        dialog = SettingsDialog(settings, on, available, "로그인: 김철수 (kim@example.kr)")
+        # 자식 라벨을 검사하기 전에 부모 창이 사라지지 않도록 테스트가 끝날 때 닫는다.
+        self.addCleanup(dialog.close)
+        return dialog
+
+    def test_shows_version(self):
+        self.assertEqual(self.make().version_label.text(), "버전 1.0.0")
 
     def test_shows_current_values(self):
         d = self.make()

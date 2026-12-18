@@ -34,6 +34,11 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(self.store().load(), Settings(30, 2))
         raw.setValue("poll_seconds", 3); raw.setValue("usage_hours", 100); raw.sync()
         self.assertEqual(self.store().load(), Settings(15, 24))
+    def test_settings_live_in_the_user_config_folder(self):
+        with mock.patch.dict(os.environ, {"GSHEET_DESKTOP_HOME": self.dir.name}):
+            os.environ.pop("GSHEET_DESKTOP_SETTINGS", None)
+            self.assertEqual(settings_path(), Path(self.dir.name) / "settings.ini")
+
     def test_settings_path(self):
         with mock.patch.dict(os.environ, {"GSHEET_DESKTOP_SETTINGS": self.path}):
             self.assertEqual(settings_path(), Path(self.path))

@@ -2,10 +2,12 @@ import sys
 import time
 import webbrowser
 from datetime import datetime
+from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QFileDialog, QSystemTrayIcon
 
+from gsheet_desktop import APP_TITLE
 from gsheet_desktop.account import Account, restore_delay
 from gsheet_desktop.actions import (
     ActionRunner, cancel_reservation, close_reservation, finish_use, request_check,
@@ -18,7 +20,9 @@ from gsheet_desktop.auth import AuthError, post_form, refresh_tokens, run_login_
 from gsheet_desktop.autostart import system_autostart, wants_hidden
 from gsheet_desktop.board import Snapshot, now_kst, parse_board
 from gsheet_desktop.check_watch import CheckWatch
-from gsheet_desktop.config import ConfigError, config_path, load_config
+from gsheet_desktop.config import (
+    Config, ConfigError, ConfigMissing, config_path, import_config, load_config,
+)
 from gsheet_desktop.notify import Notifier
 from gsheet_desktop.poller import Poller, fetch_snapshot
 from gsheet_desktop.settings import open_store
@@ -31,7 +35,8 @@ from gsheet_desktop.turn_watch import Closing, TurnWatch
 from gsheet_desktop.ui.main_window import MainWindow
 from gsheet_desktop.ui.popup import PopupWindow
 from gsheet_desktop.ui.settings_dialog import SettingsDialog
-from gsheet_desktop.ui.tray import TrayIcon
+from gsheet_desktop.ui.theme import apply_theme
+from gsheet_desktop.ui.tray import TrayIcon, make_icon
 from gsheet_desktop.usage_watch import UsageWatch
 
 
@@ -58,16 +63,7 @@ class _LoginBrowser(QObject):
         return True
 
 
-def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier) -> Account | None:
-    try:
-        config = load_config(config_path())
-    except ConfigError as error:
-        # 설정이 없을 때는 브라우저와 저장소 모두 건드리지 않고 원인만 알려 준다.
-        message = str(error)
-        window.show_login_message(message)
-        window.login_requested.connect(lambda: window.show_login_message(message))
-        return None
-
+def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier, config: Config) -> Account:
     browser = _LoginBrowser(window)
     browser.url_ready.connect(window.show_login_url)
     account = Account(
@@ -189,7 +185,7 @@ def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier) 
         read, write, _, _ = action_io()
         my_name = latest.my_name
         runner.run(lambda: set_reason(read, write, name, my_name, reason),
-                   f"{name}: 이유를 저장했습니다")
+                   f"{name}: 장기접속 사유를 저장했습니다")
 
     def send_check(name: str) -> None:
         if latest is None:
@@ -277,6 +273,7 @@ def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier) 
         notifier.info(f"{reservation.server}: 응답이 없어 예약 차례가 넘어갔습니다")
 
     def action_result(message: str) -> None:
+        window.finish_action_indicator()
         # 자동 마감은 결과를 조용히 다시 읽어 다음 사람의 차례를 판단한다.
         if message:
             notifier.info(message)
@@ -380,6 +377,10 @@ def main() -> int:
     # QApplication은 모든 창의 입력과 화면 갱신을 관리하므로 창보다 먼저 하나만 만든다.
     app = QApplication(sys.argv)
     app.setApplicationName("gsheet-desktop")
+    # Windows에서 표시 이름을 따로 지정하면 Qt가 '설정' 등 대화 상자 제목에도
+    # 프로그램 이름을 덧붙인다. 이름이 필요한 창과 알림에만 APP_TITLE을 쓴다.
+    app.setWindowIcon(make_icon(False))
+    apply_theme(app)
 
     # 두 번째 실행은 기존 창을 깨웠으므로 별도의 창이나 트레이를 만들 필요가 없다.
     single = SingleInstance("gsheet-desktop")
@@ -410,7 +411,7 @@ def main() -> int:
         app.aboutToQuit.connect(tray.hide)
         # 창을 처음 숨겼을 때만 트레이에 남는다는 안내를 보낸다.
         window.hidden_to_tray.connect(
-            lambda: tray.notify("서버 현황", "창을 닫아도 트레이에서 계속 실행됩니다."),
+            lambda: tray.notify(APP_TITLE, "창을 닫아도 트레이에서 계속 실행됩니다."),
             Qt.ConnectionType.SingleShotConnection,
         )
 
@@ -422,9 +423,41 @@ def main() -> int:
     hidden = wants_hidden(sys.argv) and isinstance(tray, TrayIcon)
     if not hidden:
         window.show()
-    account = _connect_account(app, window, notifier)
-    if account is not None:
+    account: Account | None = None
+
+    def start_account() -> None:
+        nonlocal account
+        try:
+            config = load_config(config_path())
+        except ConfigMissing:
+            window.show_config_needed("설정 파일이 없습니다. 관리자에게 받은 config.json을 선택해 주세요.")
+            return
+        except ConfigError as error:
+            window.show_config_needed(str(error))
+            return
+
+        # 설정을 읽은 뒤 한 번만 로그인과 조회를 연결한다. 실패한 선택은 다시 시도할 수 있다.
+        window.config_requested.disconnect(choose_config)
+        window.show_account_state("signed_out", None)
+        account = _connect_account(app, window, notifier, config)
         account.restore()
+
+    def choose_config() -> None:
+        filename, _ = QFileDialog.getOpenFileName(window, "설정 파일 가져오기", "", "설정 파일 (*.json)")
+        if not filename:
+            return
+        try:
+            import_config(Path(filename))
+        except ConfigError as error:
+            window.show_config_needed(f"이 파일은 사용할 수 없습니다. {error}")
+        except OSError:
+            window.show_config_needed("설정 파일을 복사하지 못했습니다.")
+        else:
+            # 직접 지정한 환경 변수도 첫 실행과 같은 우선순위로 적용한다.
+            start_account()
+
+    window.config_requested.connect(choose_config)
+    start_account()
     # 저장된 로그인이 없으면 처음부터 signed_out이라 상태 변경 신호가 오지 않는다.
     if hidden and (account is None or account.state() == "signed_out"):
         window.show()

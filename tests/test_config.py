@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from gsheet_desktop.config import Config, ConfigError, config_path, load_config
+from gsheet_desktop.config import Config, ConfigError, config_path, import_config, load_config
 
 
 FULL = {"spreadsheet_id": "sid", "client_id": "cid", "client_secret": "sec",
@@ -49,6 +49,11 @@ class LoadConfigTest(unittest.TestCase):       # setUp: self.dir = 임시 폴더
                 self.assertEqual(str(cm.exception), f"config.json에 {key} 값이 없습니다")
 
 class ConfigPathTest(unittest.TestCase):
+    def setUp(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.enterContext(mock.patch.dict(os.environ, {"GSHEET_DESKTOP_HOME": home.name}))
+
     def test_source_run_uses_project_root(self):
         import gsheet_desktop
         with mock.patch.dict(os.environ):
@@ -57,3 +62,45 @@ class ConfigPathTest(unittest.TestCase):
     def test_environment_variable_overrides(self):
         with mock.patch.dict(os.environ, {"GSHEET_DESKTOP_CONFIG": r"C:\Temp\other.json"}):
             self.assertEqual(config_path(), Path(r"C:\Temp\other.json"))
+
+
+VALID = '{"spreadsheet_id": "sheet", "client_id": "id", "client_secret": "secret"}'
+
+class UserConfigTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory(); self.addCleanup(self.dir.cleanup)
+        self.home = Path(self.dir.name) / "설정 폴더"          # 아직 없는 폴더
+        patcher = mock.patch.dict(os.environ, {"GSHEET_DESKTOP_HOME": str(self.home)})
+        patcher.start(); self.addCleanup(patcher.stop)
+        os.environ.pop("GSHEET_DESKTOP_CONFIG", None)
+        self.source = Path(self.dir.name) / "받은 파일.json"
+
+    def test_user_folder_file_wins_over_legacy_location(self):
+        legacy = config_path()
+        self.assertNotEqual(legacy.parent, self.home)
+        self.home.mkdir(); (self.home / "config.json").write_text(VALID, encoding="utf-8")
+        self.assertEqual(config_path(), self.home / "config.json")
+    def test_environment_variable_still_wins(self):
+        self.home.mkdir(); (self.home / "config.json").write_text(VALID, encoding="utf-8")
+        with mock.patch.dict(os.environ, {"GSHEET_DESKTOP_CONFIG": str(self.source)}):
+            self.assertEqual(config_path(), self.source)
+    def test_import_creates_folder_and_copies(self):
+        self.source.write_text(VALID, encoding="utf-8")
+        target = import_config(self.source)
+        self.assertEqual(target, self.home / "config.json")
+        self.assertEqual(load_config(target).spreadsheet_id, "sheet")
+        self.assertEqual(config_path(), target)
+    def test_import_rejects_broken_file_and_copies_nothing(self):
+        for text in ("{", "[]", '{"spreadsheet_id": "sheet"}'):
+            self.source.write_text(text, encoding="utf-8")
+            with self.assertRaises(ConfigError):
+                import_config(self.source)
+        self.assertFalse(self.home.exists())
+    def test_import_overwrites_broken_existing_file(self):
+        self.home.mkdir(); (self.home / "config.json").write_text("{", encoding="utf-8")
+        self.source.write_text(VALID, encoding="utf-8")
+        self.assertEqual(load_config(import_config(self.source)).client_id, "id")
+    def test_import_of_the_file_already_in_place(self):
+        self.home.mkdir(); target = self.home / "config.json"; target.write_text(VALID, encoding="utf-8")
+        self.assertEqual(import_config(target), target)
+        self.assertEqual(target.read_text(encoding="utf-8"), VALID)

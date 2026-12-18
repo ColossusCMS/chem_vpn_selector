@@ -10,6 +10,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from gsheet_desktop.ui import theme
+
 
 # 질문을 띄운 뒤에 다른 곳에서 선택지나 제한 시간을 바꾸지 못하게 한다.
 @dataclass(frozen=True)
@@ -43,19 +45,18 @@ class _Question(QWidget):
         super().__init__()
         self.deadline = now + request.timeout_seconds
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 8, 16, 8)
-        layout.setSpacing(8)
+        layout.setContentsMargins(*theme.QUESTION_MARGINS)
+        layout.setSpacing(theme.GAP)
 
         # 첫 질문이 사라지면 다음 질문의 구분선도 숨겨야 한다.
         self.separator = QFrame()
+        self.separator.setObjectName("separator")
         self.separator.setFrameShape(QFrame.Shape.HLine)
         layout.addWidget(self.separator)
 
         title = QLabel(request.title)
         title.setTextFormat(Qt.TextFormat.PlainText)
-        font = title.font()
-        font.setBold(True)
-        title.setFont(font)
+        title.setObjectName("heading")
         layout.addWidget(title)
 
         message = QLabel(request.message)
@@ -63,12 +64,14 @@ class _Question(QWidget):
         message.setWordWrap(True)
         layout.addWidget(message)
         self.remaining = QLabel()
+        self.remaining.setObjectName("remaining")
         self.update_remaining(now)
         layout.addWidget(self.remaining)
 
         buttons = QHBoxLayout()
-        for choice in request.choices:
+        for index, choice in enumerate(request.choices):
             button = QPushButton(choice)
+            button.setProperty("variant", "primary" if index == 0 else theme.action_variant(choice))
             # 신호는 버튼이 알리는 사건이고 슬롯은 그때 실행할 함수다.
             # partial로 각 버튼을 만들 때의 질문과 답을 기억해 둔다.
             button.clicked.connect(partial(choose, request.request_id, choice))
@@ -98,10 +101,12 @@ class PopupWindow(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self._scroll = QScrollArea()
+        self._scroll.setObjectName("questions")
         self._scroll.setWidgetResizable(True)
         content = QWidget()
+        content.setObjectName("questionList")
         self._stack = QVBoxLayout(content)
-        self._stack.setContentsMargins(0, 6, 0, 6)
+        self._stack.setContentsMargins(*theme.POPUP_MARGINS)
         self._stack.setSpacing(0)
         self._scroll.setWidget(content)
         layout.addWidget(self._scroll)

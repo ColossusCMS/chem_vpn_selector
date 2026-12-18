@@ -2,7 +2,9 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, QStandardPaths
+from PySide6.QtCore import QSettings
+
+from gsheet_desktop.config import user_config_dir
 
 
 POLL_RANGE = (15, 600)
@@ -24,9 +26,7 @@ def settings_path() -> Path:
     override = os.environ.get("GSHEET_DESKTOP_SETTINGS")
     if override:
         return Path(override)
-    # 실행 파일을 옮기거나 교체해도 각 사용자에게 설정이 남도록 앱 전용 폴더를 쓴다.
-    folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppConfigLocation)
-    return Path(folder) / "settings.ini"
+    return user_config_dir() / "settings.ini"
 
 
 class SettingsStore:
