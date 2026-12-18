@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import QAbstractItemView, QApplication
 
-from gsheet_desktop import app as desktop
+from gsheet_desktop import __version__, app as desktop
 from gsheet_desktop.alerts import Alert
 from gsheet_desktop.board import Server, Snapshot, build_snapshot
 
@@ -114,10 +114,10 @@ class MainWindowTest(unittest.TestCase):
     def test_title_on_login_and_board(self):
         window = MainWindow()
         window.show_account_state("signed_out", None)
-        self.assertEqual(window.windowTitle(), "VPN서버 접속 현황 v1.0.0")
+        self.assertEqual(window.windowTitle(), f"VPN서버 접속 현황 v{__version__}")
         window.show_account_state("signed_in", "kim@example.kr")
         window.show_snapshot(SNAP)
-        self.assertEqual(window.windowTitle(), "VPN서버 접속 현황 v1.0.0")
+        self.assertEqual(window.windowTitle(), f"VPN서버 접속 현황 v{__version__}")
 
     @patch("gsheet_desktop.__version__", "2.3.4")
     def test_title_uses_package_version(self):

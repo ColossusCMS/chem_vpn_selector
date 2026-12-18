@@ -1,6 +1,40 @@
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, auto
+
+
+@dataclass(frozen=True, order=True)
+class Version:
+    # 숫자 부분이 같을 때만 출시 단계와 그 안의 번호를 차례로 비교한다.
+    numbers: tuple[int, ...]
+    stage: int
+    serial: int
+    display: str = field(compare=False)
+
+
+_STAGES = {"alpha": 0, "beta": 1, "rc": 2, "": 3}
+_VERSION = re.compile(
+    r"v?(?P<numbers>[0-9]+(?:\.[0-9]+)*)(?:-(?P<stage>alpha|beta|rc)(?:\.(?P<serial>[0-9]+))?)?",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def parse_version(text: str) -> Version | None:
+    text = text.strip()
+    match = _VERSION.fullmatch(text)
+    if not match:
+        return None
+    try:
+        numbers = [int(part) for part in match["numbers"].split(".")]
+        serial = int(match["serial"] or 0)
+    except ValueError:
+        # 지나치게 긴 숫자는 Python이 정수 변환을 거부할 수 있다.
+        return None
+    # 1.0과 1.0.0을 같은 값으로 비교하되 화면에는 시트에 적힌 자릿수와 대소문자를 남긴다.
+    while len(numbers) > 1 and numbers[-1] == 0:
+        numbers.pop()
+    stage = _STAGES[(match["stage"] or "").lower()]
+    return Version(tuple(numbers), stage, serial, text.lstrip("vV"))
 
 
 class VersionStatus(Enum):
@@ -17,31 +51,16 @@ class VersionResult:
     @classmethod
     def compare(cls, value: str | None, current: str) -> "VersionResult":
         # 비교할 수 없는 값까지 '최신'으로 안내하지 않도록 먼저 형식을 검사한다.
-        if not value or parse_version(value) is None:
+        latest, installed = parse_version(value or ""), parse_version(current)
+        if latest is None or installed is None:
             return cls(VersionStatus.FAILED)
-        if is_newer(value, current):
-            return cls(VersionStatus.NEW, value.strip().lstrip("vV"))
+        if latest > installed:
+            return cls(VersionStatus.NEW, latest.display)
         return cls(VersionStatus.CURRENT)
 
 
-def parse_version(text: str) -> tuple[int, ...] | None:
-    text = text.strip()
-    if not re.fullmatch(r"[vV]?[0-9]+(?:\.[0-9]+)*", text):
-        return None
-    try:
-        return tuple(int(part) for part in text.lstrip("vV").split("."))
-    except ValueError:
-        # 지나치게 긴 숫자는 Python이 정수 변환을 거부할 수 있다.
-        return None
-
-
 def is_newer(latest: str, current: str) -> bool:
-    left, right = parse_version(latest), parse_version(current)
-    if left is None or right is None:
-        return False
-    # 1.0과 1.0.0은 같은 버전이다. 문자열 비교로는 1.10과 1.9의 순서도 뒤바뀐다.
-    size = max(len(left), len(right))
-    return left + (0,) * (size - len(left)) > right + (0,) * (size - len(right))
+    return VersionResult.compare(latest, current).status == VersionStatus.NEW
 
 
 def latest_from_rows(rows: list[list[str]]) -> str | None:

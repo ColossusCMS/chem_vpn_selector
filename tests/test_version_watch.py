@@ -60,6 +60,18 @@ class VersionWatchTest(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def setUp(self):
+        # 시트에 넣은 예시 버전의 비교 결과가 다음 배포 때 바뀌지 않도록 한다.
+        self.enterContext(patch("gsheet_desktop.version_watch.__version__", "1.0.0"))
+
+    @patch("gsheet_desktop.version_watch.__version__", "1.0.0-beta.1")
+    def test_beta_notices_keep_spelling_and_skip_equivalent_versions(self):
+        values = iter(["1.0-beta.1", " V1.0.0-Beta.2 ", "1-beta.02", "1.0.0-RC.1", "1.0.0"])
+        watch = self.watch(lambda: next(values, None), interval_seconds=0.01)
+        watch.start()
+        self.assertTrue(wait_for(lambda: watch.latest == "1.0.0"))
+        self.assertEqual(self.found, ["1.0.0-Beta.2", "1.0.0-RC.1", "1.0.0"])
+
     def watch(self, fetch, **kwargs):
         watch = VersionWatch(fetch, **kwargs)
         self.addCleanup(watch.shutdown)

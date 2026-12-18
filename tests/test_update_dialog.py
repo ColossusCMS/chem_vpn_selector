@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QPalette
 from PySide6.QtWidgets import QApplication
 
-from gsheet_desktop import APP_TITLE, RELEASES_URL, REPO_URL, app as desktop
+from gsheet_desktop import APP_TITLE, RELEASES_URL, REPO_URL, __version__, app as desktop
 from gsheet_desktop.config import Config
 from gsheet_desktop.settings import Settings
 from gsheet_desktop.ui import theme
@@ -35,7 +35,7 @@ class UpdateDialogTest(unittest.TestCase):
         d.show()
         self.assertEqual(d.windowTitle(), "새 버전 안내")
         self.assertEqual(d.message.text(), "새 버전 1.1.0이 있습니다.")
-        self.assertEqual(d.current_label.text(), "현재 버전 1.0.0")
+        self.assertEqual(d.current_label.text(), f"현재 버전 {__version__}")
         self.assertEqual(d.download_button.text(), "다운로드 페이지 열기")
         self.assertEqual(d.close_button.text(), "닫기")
         self.assertEqual(d.minimumSize(), d.maximumSize())
@@ -94,6 +94,8 @@ class UpdateNoticeTest(unittest.TestCase):
         self.enterContext(patch.object(desktop, "KeyringTokenStore"))
         self.enterContext(patch.object(desktop, "system_autostart", return_value=None))
         self.poller = self.enterContext(patch.object(desktop, "Poller")).return_value
+        # 안내 시나리오의 기준 버전은 실제 배포 버전과 독립적으로 고정한다.
+        self.enterContext(patch("gsheet_desktop.version_watch.__version__", "1.0.0"))
         self.versions = desktop.VersionWatch(lambda: None)
         self.enterContext(patch.object(desktop, "VersionWatch", return_value=self.versions))
         self.enterContext(patch.object(self.versions, "start", wraps=self.versions.start))

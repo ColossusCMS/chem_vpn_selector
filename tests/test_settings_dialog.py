@@ -6,7 +6,7 @@ from PySide6.QtGui import QColor, QDesktopServices, QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QWidget
 
-from gsheet_desktop import REPO_URL
+from gsheet_desktop import REPO_URL, __version__
 from gsheet_desktop import app as desktop
 from gsheet_desktop.settings import Settings
 from gsheet_desktop.ui import theme
@@ -26,7 +26,7 @@ class SettingsDialogTest(unittest.TestCase):
         return dialog
 
     def test_shows_version(self):
-        self.assertEqual(self.make().version_label.text(), "버전 1.0.0")
+        self.assertEqual(self.make().version_label.text(), f"버전 {__version__}")
 
     def test_version_row_and_result_keep_geometry(self):
         for available in (True, False):
@@ -39,6 +39,8 @@ class SettingsDialogTest(unittest.TestCase):
                 self.assertEqual(d.result_label.text(), "")
                 auto = d.autostart_check if available else d.autostart_note
                 self.assertGreater(d.version_label.y(), auto.geometry().bottom())
+                self.assertLess(d.version_label.geometry().right(), d.check_button.x())
+                self.assertGreaterEqual(d.version_label.width(), d.version_label.sizeHint().width())
                 self.assertEqual(d.version_label.geometry().center().y(), d.check_button.geometry().center().y())
                 for field in (d.theme_combo, d.poll_spin, d.usage_spin):
                     self.assertEqual(d.check_button.size(), field.size())

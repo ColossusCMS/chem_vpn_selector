@@ -1,6 +1,6 @@
 [project]
 name = "gsheet-desktop"
-version = "1.0.0"
+version = "1.0.0-beta.1"
 description = "서버 원격 접속 현황판 데스크톱 프로그램"
 requires-python = ">=3.13,<3.14"
 dependencies = [
