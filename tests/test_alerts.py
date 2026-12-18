@@ -4,6 +4,7 @@ import unittest
 from datetime import datetime
 
 from gsheet_desktop.alerts import (
+    closing_of, my_reservation, open_reservations, queue_position,
     Alert, age_seconds, alert_row, incoming_checks, new_id, parse_alerts, reply_to, waiting_servers,
 )
 
@@ -50,3 +51,33 @@ class AlertsTest(unittest.TestCase):
         self.assertEqual(waiting_servers((REQ, OLD), "김철수", NOW), frozenset({"DEV-02"}))
         self.assertEqual(waiting_servers((REQ, REP), "김철수", NOW), frozenset())
         self.assertEqual(waiting_servers((REQ,), "홍길동", NOW), frozenset())
+
+
+def res(rid, sender, server="DEV-02", t="2026-12-17 14:00:00"):
+    return Alert(t, "예약", server, sender, "-", "-", rid, "-")
+def close(kind, ref, cid, sender="x", content="-"):
+    return Alert("2026-12-17 14:10:00", kind, "DEV-02", sender, "-", content, cid, ref)
+
+class ReservationTest(unittest.TestCase):
+    def test_open_reservations_in_order(self):
+        a, b, c, other = res("r1", "박영희"), res("r2", "김철수"), res("r3", "이민수"), res("r4", "김철수", server="DEV-09")
+        self.assertEqual(open_reservations((a, b, c, other), "DEV-02"), (a, b, c))
+        self.assertEqual(open_reservations((a, b, c, other), "DEV-01"), ())
+    def test_each_closing_kind_closes(self):
+        a, b, c, d = res("r1", "가"), res("r2", "나"), res("r3", "다"), res("r4", "라")
+        alerts = (a, b, c, d, close("예약취소", "r1", "c1"), close("차례응답", "r2", "c2", content="안 씀"),
+                  close("시간초과", "r3", "c3"), close("확인응답", "r4", "c4"))
+        self.assertEqual(open_reservations(alerts, "DEV-02"), (d,))                 # 확인응답은 예약을 닫지 않는다
+        self.assertEqual(closing_of(alerts, "r3").kind, "시간초과")
+        self.assertIsNone(closing_of(alerts, "r4"))
+    def test_same_person_counts_once(self):
+        a, dup, b = res("r1", "김철수"), res("r2", "김철수"), res("r3", "박영희")
+        self.assertEqual(open_reservations((a, dup, b), "DEV-02"), (a, b))
+        closed_first = (a, dup, b, close("예약취소", "r1", "c1"))
+        self.assertEqual(open_reservations(closed_first, "DEV-02"), (dup, b))       # 앞의 것이 닫히면 다음 것이 선다
+    def test_position_and_mine(self):
+        a, b = res("r1", "박영희"), res("r2", "김철수")
+        self.assertEqual((queue_position((a, b), "DEV-02", "김철수"), queue_position((a, b), "DEV-02", "박영희")), (2, 1))
+        self.assertIsNone(queue_position((a, b), "DEV-02", "이민수"))
+        self.assertEqual(my_reservation((a, b), "DEV-02", "김철수"), b)
+        self.assertIsNone(my_reservation((a, b), "DEV-09", "김철수"))

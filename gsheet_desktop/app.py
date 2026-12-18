@@ -8,9 +8,12 @@ from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from gsheet_desktop.account import Account
 from gsheet_desktop.actions import (
-    ActionRunner, finish_use, request_check, respond_check, set_reason, start_use,
+    ActionRunner, cancel_reservation, close_reservation, finish_use, request_check,
+    reserve, respond_check, set_reason, start_use, take_turn,
 )
-from gsheet_desktop.alerts import REPLY_DONE, new_id, parse_alerts
+from gsheet_desktop.alerts import (
+    KIND_TIMEOUT, KIND_TURN_REPLY, REPLY_DONE, TURN_SKIP, TURN_USE, new_id, parse_alerts,
+)
 from gsheet_desktop.auth import AuthError, post_form, refresh_tokens, run_login_flow
 from gsheet_desktop.board import Snapshot, now_kst, parse_board
 from gsheet_desktop.check_watch import CheckWatch
@@ -22,6 +25,7 @@ from gsheet_desktop.sheets import (
 )
 from gsheet_desktop.single_instance import SingleInstance
 from gsheet_desktop.token_store import KeyringTokenStore
+from gsheet_desktop.turn_watch import Closing, TurnWatch
 from gsheet_desktop.ui.main_window import MainWindow
 from gsheet_desktop.ui.popup import PopupWindow
 from gsheet_desktop.ui.tray import TrayIcon
@@ -78,6 +82,7 @@ def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier) 
     runner = ActionRunner()
     usage_watch = UsageWatch()
     check_watch = CheckWatch()
+    turn_watch = TurnWatch()
     latest: Snapshot | None = None
     session = object()
 
@@ -166,8 +171,66 @@ def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier) 
         else:
             runner.enqueue(respond, f'{name}: "계속 사용 중"이라고 답했습니다')
 
+    def make_reservation(name: str) -> None:
+        if latest is None:
+            return
+        read, _, read_alerts, append = action_io()
+        my_name = latest.my_name
+        runner.run(lambda: reserve(read, read_alerts, append, name, my_name, now_kst(), new_id()),
+                   f"{name}: 예약했습니다")
+
+    def cancel_booking(name: str) -> None:
+        if latest is None:
+            return
+        _, _, read_alerts, append = action_io()
+        my_name = latest.my_name
+        runner.run(lambda: cancel_reservation(read_alerts, append, name, my_name, now_kst(), new_id()),
+                   f"{name}: 예약을 취소했습니다")
+
+    def enqueue_closing(closing: Closing, message: str = "") -> None:
+        if latest is None:
+            return
+        _, _, read_alerts, append = action_io()
+        my_name = latest.my_name
+        runner.enqueue(lambda: close_reservation(
+            read_alerts, append, closing.reservation, my_name, closing.kind, closing.content,
+            closing.receiver, now_kst(), new_id(),
+        ), message)
+
+    def answer_popup(alert_id: str, choice: str) -> None:
+        # 한 창에 확인 요청과 차례가 함께 올 수 있어 팝업 ID로 원래 예약을 찾는다.
+        reservation = turn_watch.request(alert_id)
+        if reservation is None:
+            answer_check(alert_id, choice)
+            return
+        if latest is None:
+            return
+        turn_watch.answered(alert_id)
+        name = reservation.server
+        if choice == TURN_USE:
+            read, write, read_alerts, append = action_io()
+            my_name = latest.my_name
+            runner.enqueue(lambda: take_turn(
+                read, write, read_alerts, append, reservation, my_name, now_kst(), new_id(),
+            ), f"{name}: 사용을 시작했습니다")
+        elif choice == TURN_SKIP:
+            enqueue_closing(Closing(reservation, KIND_TURN_REPLY, TURN_SKIP, "-"),
+                            f"{name}: 이번 차례를 넘겼습니다")
+
+    def expire_popup(alert_id: str) -> None:
+        reservation = turn_watch.request(alert_id)
+        if reservation is None:
+            # 확인 요청은 요청 시각으로 만료를 계산하므로 시트에 기록하지 않는다.
+            check_watch.answered(alert_id)
+            return
+        turn_watch.expired(alert_id, now_kst())
+        enqueue_closing(Closing(reservation, KIND_TIMEOUT, "-", reservation.sender))
+        notifier.info(f"{reservation.server}: 응답이 없어 예약 차례가 넘어갔습니다")
+
     def action_result(message: str) -> None:
-        notifier.info(message)
+        # 자동 마감은 결과를 조용히 다시 읽어 다음 사람의 차례를 판단한다.
+        if message:
+            notifier.info(message)
         poller.refresh_now()
 
     def cancel_actions() -> None:
@@ -176,7 +239,7 @@ def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier) 
         latest = None
         runner.cancel()
         usage_watch.reset()
-        for alert_id in check_watch.reset():
+        for alert_id in check_watch.reset() + turn_watch.reset():
             notifier.cancel(alert_id)
 
     def show_state(state: str) -> None:
@@ -204,13 +267,17 @@ def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier) 
             now = now_kst()
             for message in usage_watch.check(snapshot, now):
                 notifier.info(message)
-            events = check_watch.check(snapshot, now)
-            for alert_id in events.cancel:
-                notifier.cancel(alert_id)
-            for request in events.ask:
-                notifier.ask(request)
-            for message in events.info:
-                notifier.info(message)
+            checks = check_watch.check(snapshot, now)
+            turns = turn_watch.check(snapshot, now)
+            for events in (checks, turns):
+                for alert_id in events.cancel:
+                    notifier.cancel(alert_id)
+                for request in events.ask:
+                    notifier.ask(request)
+                for message in events.info:
+                    notifier.info(message)
+            for closing in turns.close:
+                enqueue_closing(closing)
 
     def show_error(message: str) -> None:
         if account.state() == "signed_in":
@@ -220,9 +287,10 @@ def _connect_account(app: QApplication, window: MainWindow, notifier: Notifier) 
     window.finish_requested.connect(finish)
     window.reason_requested.connect(save_reason)
     window.check_requested.connect(send_check)
-    notifier.answered.connect(answer_check)
-    # 만료는 시트에 기록하지 않는다. 요청자도 요청 시각에서 5분을 계산한다.
-    notifier.expired.connect(check_watch.answered)
+    window.reserve_requested.connect(make_reservation)
+    window.reserve_cancel_requested.connect(cancel_booking)
+    notifier.answered.connect(answer_popup)
+    notifier.expired.connect(expire_popup)
     runner.busy_changed.connect(window.set_busy)
     runner.done.connect(action_result)
     runner.failed.connect(action_result)

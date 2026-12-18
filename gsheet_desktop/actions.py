@@ -7,7 +7,8 @@ from datetime import datetime
 from PySide6.QtCore import QObject, Signal, Slot
 
 from gsheet_desktop.alerts import (
-    KIND_CHECK, KIND_CHECK_REPLY, REPLY_DONE, Alert, alert_row, reply_to, waiting_servers,
+    KIND_CANCEL, KIND_CHECK, KIND_CHECK_REPLY, KIND_RESERVE, KIND_TURN_REPLY, REPLY_DONE,
+    TURN_USE, Alert, alert_row, closing_of, my_reservation, reply_to, waiting_servers,
 )
 from gsheet_desktop.board import STATUS_FREE, STATUS_IN_USE, Server, find_rows, is_mine, started_text
 from gsheet_desktop.poller import error_message
@@ -81,18 +82,24 @@ def append_alert(read_alerts: ReadAlerts, append: Append, row: list[str],
     raise ActionError("append_failed")
 
 
-def request_check(read: Read, read_alerts: ReadAlerts, append: Append, name: str, my_name: str,
-                  now: datetime, alert_id: str, sleep=time.sleep) -> None:
-    # 표를 본 뒤 사용자가 바뀌었을 수 있어 지금 시트에 있는 이름을 받는 사람으로 쓴다.
+def _other_user(read: Read, name: str, my_name: str) -> str:
+    # 확인 요청과 예약은 모두 누른 뒤에도 남이 사용 중인 한 줄에만 보낼 수 있다.
     rows = find_rows(read(), name)
     if len(rows) != 1:
         raise ActionError("changed")
     server = rows[0]
     if server.status != STATUS_IN_USE or is_mine(server, my_name) or server.user in ("", "-"):
         raise ActionError("changed")
+    return server.user
+
+
+def request_check(read: Read, read_alerts: ReadAlerts, append: Append, name: str, my_name: str,
+                  now: datetime, alert_id: str, sleep=time.sleep) -> None:
+    # 표를 본 뒤 사용자가 바뀌었을 수 있어 지금 시트에 있는 이름을 받는 사람으로 쓴다.
+    receiver = _other_user(read, name, my_name)
     if name in waiting_servers(read_alerts(), my_name, now):
         raise ActionError("waiting")
-    row = alert_row(now, KIND_CHECK, name, my_name, alert_id, receiver=server.user)
+    row = alert_row(now, KIND_CHECK, name, my_name, alert_id, receiver=receiver)
     append_alert(read_alerts, append, row, sleep)
 
 
@@ -108,6 +115,45 @@ def respond_check(read: Read, write: Write, read_alerts: ReadAlerts, append: App
     append_alert(read_alerts, append, row, sleep)
 
 
+def reserve(read: Read, read_alerts: ReadAlerts, append: Append, name: str, my_name: str,
+            now: datetime, alert_id: str, sleep=time.sleep) -> None:
+    _other_user(read, name, my_name)
+    if my_reservation(read_alerts(), name, my_name) is not None:
+        raise ActionError("reserved")
+    append_alert(read_alerts, append, alert_row(now, KIND_RESERVE, name, my_name, alert_id), sleep)
+
+
+def cancel_reservation(read_alerts: ReadAlerts, append: Append, name: str, my_name: str,
+                       now: datetime, alert_id: str, sleep=time.sleep) -> None:
+    reservation = my_reservation(read_alerts(), name, my_name)
+    if reservation is None:
+        raise ActionError("not_reserved")
+    row = alert_row(now, KIND_CANCEL, name, my_name, alert_id, ref=reservation.id)
+    append_alert(read_alerts, append, row, sleep)
+
+
+def close_reservation(read_alerts: ReadAlerts, append: Append, reservation: Alert, my_name: str,
+                      kind: str, content: str, receiver: str, now: datetime, alert_id: str,
+                      sleep=time.sleep) -> None:
+    # 대기열에서 기다리는 동안 다른 PC가 이미 마감했거나 시트에서 정리한 예약은 건너뛴다.
+    alerts = read_alerts()
+    if closing_of(alerts, reservation.id):
+        return
+    if not any(a.kind == KIND_RESERVE and a.id == reservation.id for a in alerts):
+        return
+    row = alert_row(now, kind, reservation.server, my_name, alert_id,
+                    receiver=receiver, content=content, ref=reservation.id)
+    append_alert(read_alerts, append, row, sleep)
+
+
+def take_turn(read: Read, write: Write, read_alerts: ReadAlerts, append: Append, reservation: Alert,
+              my_name: str, now: datetime, alert_id: str, sleep=time.sleep) -> None:
+    # 먼저 사용 시작을 재확인한다. 그사이 다른 사람이 잡았다면 예약을 남긴다.
+    start_use(read, write, reservation.server, my_name, now, sleep)
+    close_reservation(read_alerts, append, reservation, my_name, KIND_TURN_REPLY,
+                      TURN_USE, "-", now, alert_id, sleep)
+
+
 def action_message(error: Exception) -> str:
     if isinstance(error, ActionError):
         messages = {
@@ -118,6 +164,8 @@ def action_message(error: Exception) -> str:
             "append_failed": "알림을 기록하지 못했습니다. 잠시 뒤 다시 시도해 주세요.",
             "waiting": "이미 보낸 확인 요청의 응답을 기다리는 중입니다.",
             "answered": "이미 응답한 확인 요청입니다.",
+            "reserved": "이미 예약한 서버입니다.",
+            "not_reserved": "취소할 예약이 없습니다.",
         }
         if error.kind in messages:
             return messages[error.kind]
@@ -175,7 +223,8 @@ class ActionRunner(QObject):
                 try:
                     job()
                 except Exception as error:
-                    message = action_message(error)
+                    # 성공 문구가 없는 자동 마감은 실패해도 다음 조회에서 조용히 재시도한다.
+                    message = action_message(error) if success_text else ""
                     success = False
                 else:
                     message = success_text

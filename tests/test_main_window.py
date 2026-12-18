@@ -23,6 +23,10 @@ SNAP = Snapshot((
     Server(5, "STG-01", "사용 중", "김철수", "어제부터", "배포 검증"),
 ), "김철수", NOW)
 
+def rsv(rid, server, sender): return Alert("2026-12-17 14:00:00", "예약", server, sender, "-", "-", rid, "-")
+QUEUE = (rsv("r0000001", "DEV-02", "박영희"), rsv("r0000002", "DEV-02", "김철수"),
+         rsv("r0000003", "DEV-03", "박영희"), rsv("r0000004", "DEV-01", "김철수"))
+
 def table_rows(window):
     t = window.server_table
     return [[t.item(r, c).text() for c in range(5)] for r in range(t.rowCount())]
@@ -129,8 +133,8 @@ class MainWindowTest(unittest.TestCase):
 
     def test_table_shows_servers(self):
         window = self.signed_in(); window.show_snapshot(SNAP)
-        headers = [window.server_table.horizontalHeaderItem(c).text() for c in range(6)]
-        self.assertEqual(headers, ["서버", "상태", "사용자", "시작 시각", "이유", "동작"])
+        headers = [window.server_table.horizontalHeaderItem(c).text() for c in range(7)]
+        self.assertEqual(headers, ["서버", "상태", "사용자", "시작 시각", "이유", "예약", "동작"])
         self.assertEqual(table_rows(window), [
             ["DEV-01", "사용 가능", "-", "-", ""],
             ["DEV-02", "사용 중", "홍길동", "2026-12-17 09:10:00", "DB 이관 ~19시"],
@@ -212,6 +216,35 @@ class MainWindowTest(unittest.TestCase):
         window.set_busy(False); QApplication.processEvents()
         self.assertEqual(window.server_table.currentRow(), 1)
         self.assertEqual([i.row() for i in window.server_table.selectionModel().selectedRows()], [1])
+
+    def test_reservation_column(self):
+        window = self.signed_in(); window.show_snapshot(dataclasses.replace(SNAP, alerts=QUEUE))
+        self.assertEqual(window.server_table.horizontalHeaderItem(5).text(), "예약")
+        self.assertEqual([window.server_table.item(r, 5).text() for r in range(4)], ["내가 1번", "내가 2번", "1명", "-"])
+
+    def test_reserve_buttons_by_state(self):
+        window = self.signed_in(); window.show_snapshot(SNAP)
+        texts = lambda: [b.text() if (b := window.reserve_button(r)) else None for r in range(4)]
+        self.assertEqual(texts(), [None, "예약", None, None])
+        window.show_snapshot(dataclasses.replace(SNAP, alerts=QUEUE))
+        self.assertEqual(texts(), ["예약 취소", "예약 취소", None, None])
+        self.assertEqual(window.action_button(0).text(), "사용 시작")                 # 첫째 버튼은 그대로
+        self.assertEqual(window.reserve_button(1).focusPolicy(), Qt.FocusPolicy.NoFocus)
+
+    def test_reserve_buttons_emit_and_follow_busy(self):
+        window = self.signed_in(); window.show_snapshot(SNAP); made, cancelled = [], []
+        window.reserve_requested.connect(made.append); window.reserve_cancel_requested.connect(cancelled.append)
+        window.reserve_button(1).click()
+        window.show_snapshot(dataclasses.replace(SNAP, alerts=QUEUE))
+        window.reserve_button(0).click()
+        self.assertEqual((made, cancelled), (["DEV-02"], ["DEV-01"]))
+        self.assertEqual(window.server_table.currentRow(), 0)
+        window.set_busy(True)
+        self.assertFalse(window.reserve_button(1).isEnabled())
+
+    def test_card_shows_waiting_count(self):
+        window = self.signed_in(); window.show_snapshot(dataclasses.replace(SNAP, alerts=QUEUE))
+        self.assertEqual([c.queue_label.text() for c in window.my_cards()], ["대기 1명", "대기 없음"])
 
     def test_action_buttons_by_state(self):
         window = self.signed_in(); window.show_snapshot(SNAP)

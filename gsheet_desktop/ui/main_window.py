@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from gsheet_desktop.alerts import waiting_servers
+from gsheet_desktop.alerts import Alert, reservation_queues, waiting_servers
 from gsheet_desktop.board import (
     STATUS_FREE, STATUS_IN_USE, Server, Snapshot, elapsed_text, is_mine,
     my_servers, started_clock,
@@ -55,6 +55,8 @@ class _ServerCard(QFrame):
         self.time_label = QLabel()
         self.time_label.setTextFormat(Qt.PlainText)
         layout.addWidget(self.time_label)
+        self.queue_label = QLabel("대기 없음")
+        layout.addWidget(self.queue_label)
 
         reason = QHBoxLayout()
         reason.addWidget(QLabel("이유:"))
@@ -109,6 +111,8 @@ class MainWindow(QMainWindow):
     refresh_requested = Signal()
     start_requested = Signal(str)
     check_requested = Signal(str)
+    reserve_requested = Signal(str)
+    reserve_cancel_requested = Signal(str)
     finish_requested = Signal(str)
     reason_requested = Signal(str, str)
     login_requested = Signal()
@@ -195,8 +199,8 @@ class MainWindow(QMainWindow):
         layout.addWidget(_heading("서버 현황"))
         # QTableWidget은 행과 열마다 QTableWidgetItem을 넣는 표다.
         # 시트와 내용이 달라지지 않도록 셀 편집을 막고 한 줄씩만 선택하게 한다.
-        table = self.server_table = QTableWidget(0, 6)
-        table.setHorizontalHeaderLabels(["서버", "상태", "사용자", "시작 시각", "이유", "동작"])
+        table = self.server_table = QTableWidget(0, 7)
+        table.setHorizontalHeaderLabels(["서버", "상태", "사용자", "시작 시각", "이유", "예약", "동작"])
         table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         table.setSelectionBehavior(QAbstractItemView.SelectRows)
         table.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -208,8 +212,9 @@ class MainWindow(QMainWindow):
         header = table.horizontalHeader()
         header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         header.setSectionResizeMode(4, QHeaderView.Stretch)
-        table.setColumnWidth(5, 100)
-        for column, width in enumerate((132, 96, 104, 180)):
+        table.setColumnWidth(5, 80)
+        table.setColumnWidth(6, 190)
+        for column, width in enumerate((112, 82, 86, 160)):
             table.setColumnWidth(column, width)
         layout.addWidget(table, 4)
 
@@ -230,9 +235,13 @@ class MainWindow(QMainWindow):
         self.last_fetch_label.setText(f"마지막 조회 {snapshot.fetched_at:%H:%M:%S}")
         self.connection_label.hide()
         self._show_cards(my_servers(snapshot))
-        self._show_rows(snapshot)
+        queues = reservation_queues(snapshot.alerts)
+        for card in self._cards:
+            count = len(queues.get(card.server.name, ()))
+            card.queue_label.setText(f"대기 {count}명" if count else "대기 없음")
+        self._show_rows(snapshot, queues)
 
-    def _show_rows(self, snapshot: Snapshot) -> None:
+    def _show_rows(self, snapshot: Snapshot, queues: dict[str, tuple[Alert, ...]]) -> None:
         table = self.server_table
         waiting = waiting_servers(snapshot.alerts, snapshot.my_name, self._clock())
         # 줄이 추가되거나 순서가 달라져도 같은 서버를 계속 선택한다.
@@ -244,7 +253,10 @@ class MainWindow(QMainWindow):
         table.clearSelection()
         for row, server in enumerate(snapshot.servers):
             user = "나" if is_mine(server, snapshot.my_name) else server.user
-            values = (server.name, server.status, user, server.started, server.reason)
+            queue = queues.get(server.name, ())
+            position = next((i for i, a in enumerate(queue, 1) if a.sender == snapshot.my_name), None)
+            text = f"내가 {position}번" if position else (f"{len(queue)}명" if queue else "-")
+            values = (server.name, server.status, user, server.started, server.reason, text)
             for column, text in enumerate(values):
                 item = table.item(row, column)
                 if item is not None and item.text() == text:
@@ -256,7 +268,7 @@ class MainWindow(QMainWindow):
                 elif column == 1 and text == STATUS_IN_USE:
                     item.setForeground(self._busy_color)
                 table.setItem(row, column, item)
-            self._show_action(row, server, snapshot.my_name, server.name in waiting)
+            self._show_action(row, server, snapshot.my_name, server.name in waiting, position is not None)
             if server.name == name:
                 table.selectRow(row)
                 name = None
@@ -265,53 +277,73 @@ class MainWindow(QMainWindow):
         table.horizontalScrollBar().setValue(left)
 
     def action_button(self, row: int) -> QPushButton | None:
-        return self.server_table.cellWidget(row, 5)
+        cell = self.server_table.cellWidget(row, 6)
+        return cell.findChild(QPushButton, "action") if cell else None
 
-    def _show_action(self, row: int, server: Server, my_name: str, waiting: bool) -> None:
-        # setCellWidget은 표 한 칸에 실제 버튼을 넣는다. 줄이 이동해도 올바른
-        # 서버를 요청하도록 버튼에 줄 번호 대신 서버 이름을 연결한다.
-        old = self.action_button(row)
+    def reserve_button(self, row: int) -> QPushButton | None:
+        cell = self.server_table.cellWidget(row, 6)
+        return cell.findChild(QPushButton, "reserve") if cell else None
+
+    def _show_action(self, row: int, server: Server, my_name: str, waiting: bool, reserved: bool) -> None:
+        mine = is_mine(server, my_name)
+        other = server.status == STATUS_IN_USE and not mine and server.user not in ("", "-")
+        buttons = []
         if server.status == STATUS_FREE:
-            label, signal = "사용 시작", self.start_requested
-        elif is_mine(server, my_name):
-            label, signal = "사용 완료", self.finish_requested
-        elif server.status == STATUS_IN_USE and server.user not in ("", "-"):
-            label = "응답 대기 중" if waiting else "확인 요청"
-            signal = self.check_requested
-        else:
+            buttons.append(("action", "사용 시작", self.start_requested))
+        elif mine:
+            buttons.append(("action", "사용 완료", self.finish_requested))
+        elif other:
+            buttons.append(("action", "응답 대기 중" if waiting else "확인 요청", self.check_requested))
+
+        if reserved and not mine:
+            buttons.append(("reserve", "예약 취소", self.reserve_cancel_requested))
+        elif other:
+            buttons.append(("reserve", "예약", self.reserve_requested))
+
+        # 한 칸에 두 버튼을 나란히 놓는다. 서버와 동작이 그대로면 조회 때마다 다시 만들지 않는다.
+        old = self.server_table.cellWidget(row, 6)
+        if not buttons:
             if old is not None:
-                self.server_table.removeCellWidget(row, 5)
+                self.server_table.removeCellWidget(row, 6)
             return
-        if old is not None and old.text() == label and old.property("serverName") == server.name:
+        labels = [label for _, label, _ in buttons]
+        if old and old.property("serverName") == server.name and old.property("labels") == labels:
             return
-        button = QPushButton(label)
-        # 포커스를 가진 버튼이 작업 시작과 함께 비활성화되면 Qt가 다음 줄로
-        # 포커스와 선택을 옮긴다. 표 안의 버튼은 포커스를 받지 않게 한다.
-        button.setFocusPolicy(Qt.NoFocus)
-        # 선택한 줄의 강조색이 비쳐 버튼 글자가 흐려지지 않도록 배경을 채운다.
-        button.setAutoFillBackground(True)
-        button.setProperty("serverName", server.name)
-        # 쓰기가 끝나도 응답을 기다리는 버튼은 다음 조회에서 답이나 만료를 볼 때까지 막는다.
-        button.setProperty("waiting", label == "응답 대기 중")
-        button.setEnabled(not self._busy and not button.property("waiting"))
-        button.clicked.connect(self._select_action_row)
-        button.clicked.connect(lambda checked=False, name=server.name: signal.emit(name))
-        self.server_table.setCellWidget(row, 5, button)
+        cell = QWidget()
+        cell.setProperty("serverName", server.name)
+        cell.setProperty("labels", labels)
+        layout = QHBoxLayout(cell)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        for role, label, signal in buttons:
+            button = QPushButton(label)
+            button.setObjectName(role)
+            # 포커스를 가진 버튼이 비활성화되면 Qt가 다음 줄로 선택을 옮긴다.
+            button.setFocusPolicy(Qt.NoFocus)
+            button.setAutoFillBackground(True)
+            button.setEnabled(label != "응답 대기 중")
+            button.clicked.connect(self._select_action_row)
+            # 두 버튼이 반복문의 마지막 신호를 공유하지 않도록 각각 기억한다.
+            button.clicked.connect(lambda checked=False, emit=signal.emit, name=server.name: emit(name))
+            layout.addWidget(button)
+        cell.setEnabled(not self._busy)
+        self.server_table.setCellWidget(row, 6, cell)
 
     @Slot()
     def _select_action_row(self) -> None:
-        # 조회로 순서가 바뀔 수 있어 클릭한 버튼의 현재 위치로 줄을 찾는다.
-        button = self.sender()
-        row = self.server_table.rowAt(button.geometry().center().y())
+        # 버튼은 동작 칸 안에 들어 있으므로 칸의 현재 위치로 줄을 찾는다.
+        cell = self.sender().parentWidget()
+        row = self.server_table.rowAt(cell.geometry().center().y())
         if row >= 0:
             self.server_table.selectRow(row)
 
     def set_busy(self, busy: bool) -> None:
         self._busy = busy
         for row in range(self.server_table.rowCount()):
-            button = self.action_button(row)
-            if button is not None:
-                button.setEnabled(not busy and not button.property("waiting"))
+            cell = self.server_table.cellWidget(row, 6)
+            if cell is not None:
+                # 칸 전체를 잠그면 다시 풀 때 응답 대기 중인 버튼은 계속 비활성 상태다.
+                cell.setEnabled(not busy)
         for card in self._cards:
             card.set_busy(busy)
 

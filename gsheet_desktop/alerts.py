@@ -7,6 +7,10 @@ from datetime import datetime
 KIND_CHECK, KIND_CHECK_REPLY = "확인요청", "확인응답"
 REPLY_STILL, REPLY_DONE = "계속 사용 중", "사용 종료"
 CHECK_SECONDS = 300
+KIND_RESERVE, KIND_CANCEL, KIND_TURN_REPLY, KIND_TIMEOUT = "예약", "예약취소", "차례응답", "시간초과"
+TURN_USE, TURN_SKIP = "사용", "안 씀"
+TURN_SECONDS, WATCH_SECONDS = 300, 330
+_CLOSINGS = (KIND_CANCEL, KIND_TURN_REPLY, KIND_TIMEOUT)
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 
@@ -88,3 +92,32 @@ def incoming_checks(alerts, my_name: str, my_server_names: frozenset[str],
 
 def waiting_servers(alerts, my_name: str, now: datetime) -> frozenset[str]:
     return frozenset(a.server for a in _pending(alerts, now) if a.sender == my_name)
+
+
+def closing_of(alerts, reservation_id: str) -> Alert | None:
+    return next((a for a in alerts if a.kind in _CLOSINGS and a.ref == reservation_id), None)
+
+
+def reservation_queues(alerts: tuple[Alert, ...]) -> dict[str, tuple[Alert, ...]]:
+    # 기존 줄을 고치지 않으므로 마감 줄이 참조하는 예약을 먼저 제외한다.
+    # 집합에 같은 ID가 여러 번 들어와도 해당 예약 하나만 닫힌다.
+    closed = {a.ref for a in alerts if a.kind in _CLOSINGS}
+    queues: dict[str, dict[str, Alert]] = {}
+    for alert in alerts:
+        if alert.kind == KIND_RESERVE and alert.id not in closed:
+            # 딕셔너리는 추가된 순서를 지킨다. 같은 사람은 가장 앞선 열린 예약만 센다.
+            queues.setdefault(alert.server, {}).setdefault(alert.sender, alert)
+    return {server: tuple(people.values()) for server, people in queues.items()}
+
+
+def open_reservations(alerts: tuple[Alert, ...], server: str) -> tuple[Alert, ...]:
+    return reservation_queues(alerts).get(server, ())
+
+
+def my_reservation(alerts, server: str, name: str) -> Alert | None:
+    return next((a for a in open_reservations(alerts, server) if a.sender == name), None)
+
+
+def queue_position(alerts, server: str, name: str) -> int | None:
+    queue = open_reservations(alerts, server)
+    return next((i for i, a in enumerate(queue, 1) if a.sender == name), None)
